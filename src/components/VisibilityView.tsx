@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Building2,
+  Camera,
   CheckCircle2,
   Clock,
   Compass,
@@ -20,31 +21,45 @@ import { fetchVisibilityScans, runVisibilityScanApi } from '../lib/api';
 import { analyzeBusinessHealth } from '../lib/antiSuspension';
 import {
   BusinessProfile,
+  GooglePostDraft,
   GridSize,
   RadiusKm,
   Trade,
   VisibilityGridPoint,
   VisibilityScan,
+  VisibilitySubTab,
 } from '../types';
 import { AntiSuspensionCard } from './AntiSuspensionCard';
 import { VisibilityMap } from './VisibilityMap';
+import { PostsAssistantTab } from './visibility/PostsAssistantTab';
 
 interface VisibilityViewProps {
   profile: BusinessProfile;
   customTrades: Trade[];
   scans: VisibilityScan[];
+  activeSubTab?: VisibilitySubTab;
+  onSubTabChange?: (subTab: VisibilitySubTab) => void;
   onScansUpdated: (scans: VisibilityScan[], updatedBusiness?: BusinessProfile | null) => void;
   onToggleProofItem: (itemId: string) => void;
+  onPostsSynced?: (posts: GooglePostDraft[]) => void;
 }
 
 export const VisibilityView: React.FC<VisibilityViewProps> = ({
   profile,
   customTrades,
   scans,
+  activeSubTab,
+  onSubTabChange,
   onScansUpdated,
   onToggleProofItem,
+  onPostsSynced,
 }) => {
-  const [subTab, setSubTab] = useState<'map' | 'protection'>('map');
+  const [internalSubTab, setInternalSubTab] = useState<VisibilitySubTab>('map');
+  const subTab = activeSubTab ?? internalSubTab;
+  const setSubTab = (next: VisibilitySubTab) => {
+    if (onSubTabChange) onSubTabChange(next);
+    else setInternalSubTab(next);
+  };
 
   const trade = getTradeById(profile.metierId, customTrades);
   const { keywords } = getTradeTemplates(trade, profile.ville);
@@ -193,7 +208,7 @@ export const VisibilityView: React.FC<VisibilityViewProps> = ({
   return (
     <div className="space-y-6">
       {/* Sous-onglets en haut de Visibilité */}
-      <div className="grid grid-cols-1 gap-1.5 rounded-2xl border border-slate-200 bg-white p-1.5 sm:grid-cols-2">
+      <div className="grid grid-cols-1 gap-1.5 rounded-2xl border border-slate-200 bg-white p-1.5 md:grid-cols-3">
         <button
           type="button"
           onClick={() => setSubTab('map')}
@@ -218,6 +233,19 @@ export const VisibilityView: React.FC<VisibilityViewProps> = ({
         >
           <ShieldCheck className="h-4 w-4 shrink-0" />
           <span>2. Protection & Anti-Suspension</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setSubTab('posts')}
+          className={`flex min-h-[48px] items-center justify-center gap-2 rounded-xl px-4 text-sm font-bold transition-colors ${
+            subTab === 'posts'
+              ? 'bg-[#1D4ED8] text-white shadow-sm'
+              : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+          }`}
+        >
+          <Camera className="h-4 w-4 shrink-0" />
+          <span>3. Photos & Actualités Google</span>
         </button>
       </div>
 
@@ -715,6 +743,15 @@ export const VisibilityView: React.FC<VisibilityViewProps> = ({
             </div>
           </section>
         </div>
+      )}
+
+      {/* SOUS-ONGLET 3 : PHOTOS & ACTUALITÉS GOOGLE */}
+      {subTab === 'posts' && (
+        <PostsAssistantTab
+          profile={profile}
+          trade={trade}
+          onPostsSynced={onPostsSynced}
+        />
       )}
     </div>
   );

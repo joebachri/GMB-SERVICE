@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
+  CalendarClock,
   QrCode,
   Send,
   Sparkles,
@@ -21,6 +22,7 @@ import type {
   Trade,
 } from '../types';
 import { AiRepliesTab } from './reviews/AiRepliesTab';
+import { AutomationTab } from './reviews/AutomationTab';
 import { CsvImportTab } from './reviews/CsvImportTab';
 import { QrNfcPosterTab } from './reviews/QrNfcPosterTab';
 import { SendReviewRequestTab } from './reviews/SendReviewRequestTab';
@@ -32,6 +34,7 @@ interface ReviewsViewProps {
   onSubTabChange: (subTab: ReviewsSubTab) => void;
   onUpdateProfile: (updates: Partial<BusinessProfile>) => Promise<void> | void;
   onOpenPublicPreview: (slug: string) => void;
+  onReviewsLoaded?: (reviews: BusinessReview[]) => void;
 }
 
 const SUB_TABS: Array<{
@@ -64,6 +67,12 @@ const SUB_TABS: Array<{
     shortLabel: '4. Réponses IA',
     icon: Sparkles,
   },
+  {
+    id: 'automation',
+    label: '5. Automatisations & Suivi',
+    shortLabel: '5. Relances',
+    icon: CalendarClock,
+  },
 ];
 
 export const ReviewsView: React.FC<ReviewsViewProps> = ({
@@ -73,6 +82,7 @@ export const ReviewsView: React.FC<ReviewsViewProps> = ({
   onSubTabChange,
   onUpdateProfile,
   onOpenPublicPreview,
+  onReviewsLoaded,
 }) => {
   const trade = getTradeById(profile.metierId, customTrades);
   const fallbackSlug = profile.slug || slugifyBusinessName(profile.nomEntreprise);
@@ -113,10 +123,11 @@ export const ReviewsView: React.FC<ReviewsViewProps> = ({
       setCooldownDays(custData.cooldownDays);
       setSlug(custData.slug || fallbackSlug);
       setReviews(reviewsList);
+      onReviewsLoaded?.(reviewsList);
     } catch {
       // Conserve l'affichage de repli en cas d'erreur réseau
     }
-  }, [profile.id, fallbackSlug]);
+  }, [profile.id, fallbackSlug, onReviewsLoaded]);
 
   useEffect(() => {
     void loadWorkspace();
@@ -158,9 +169,9 @@ export const ReviewsView: React.FC<ReviewsViewProps> = ({
         </div>
       </section>
 
-      {/* Navigation 4 sous-onglets */}
+      {/* Navigation 5 sous-onglets */}
       <div
-        className="grid grid-cols-2 gap-1.5 rounded-2xl border border-slate-200 bg-white p-1.5 md:grid-cols-4"
+        className="grid grid-cols-2 gap-1.5 rounded-2xl border border-slate-200 bg-white p-1.5 sm:grid-cols-3 xl:grid-cols-5"
         role="tablist"
         aria-label="Modules de gestion des avis"
       >
@@ -174,15 +185,15 @@ export const ReviewsView: React.FC<ReviewsViewProps> = ({
               role="tab"
               aria-selected={isActive}
               onClick={() => onSubTabChange(tab.id)}
-              className={`flex min-h-[46px] items-center justify-center gap-2 rounded-xl px-3 py-2 text-xs font-bold transition-colors sm:text-sm ${
+              className={`flex min-h-[46px] items-center justify-center gap-2 rounded-xl px-2.5 py-2 text-xs font-bold transition-colors ${
                 isActive
                   ? 'bg-[#1D4ED8] text-white shadow-sm'
                   : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
               }`}
             >
               <Icon className="h-4 w-4 shrink-0" />
-              <span className="hidden lg:inline">{tab.label}</span>
-              <span className="lg:hidden">{tab.shortLabel}</span>
+              <span className="hidden xl:inline">{tab.label}</span>
+              <span className="xl:hidden">{tab.shortLabel}</span>
             </button>
           );
         })}
@@ -235,7 +246,17 @@ export const ReviewsView: React.FC<ReviewsViewProps> = ({
           profile={profile}
           trade={trade}
           reviews={reviews}
-          onReviewsUpdated={setReviews}
+          onReviewsUpdated={(nextReviews) => {
+            setReviews(nextReviews);
+            onReviewsLoaded?.(nextReviews);
+          }}
+        />
+      )}
+
+      {activeSubTab === 'automation' && (
+        <AutomationTab
+          profile={profile}
+          onCustomersSynced={setCustomers}
         />
       )}
     </div>

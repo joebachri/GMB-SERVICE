@@ -28,6 +28,8 @@ import {
   fetchBusinesses,
   fetchCurrentUser,
   fetchCustomTrades,
+  fetchGooglePostsApi,
+  fetchReviewsListApi,
   logoutAccount,
   patchBusiness,
   patchMissionStatus,
@@ -39,11 +41,14 @@ import {
   AppTab,
   AuthUser,
   BusinessProfile,
+  BusinessReview,
   DemoProfileId,
+  GooglePostDraft,
   QrNfcSource,
   ReviewsSubTab,
   Trade,
   VisibilityScan,
+  VisibilitySubTab,
   ZoneType,
 } from './types';
 
@@ -133,6 +138,7 @@ export default function App() {
 
   const [activeTab, setActiveTab] = useState<AppTab>('accueil');
   const [reviewsSubTab, setReviewsSubTab] = useState<ReviewsSubTab>('send');
+  const [visibilitySubTab, setVisibilitySubTab] = useState<VisibilitySubTab>('map');
   const [activeDemoId, setActiveDemoId] = useState<DemoProfileId>('atlas-menuiserie');
   const [demoProfiles, setDemoProfiles] =
     useState<Record<DemoProfileId, BusinessProfile>>(DEMO_PROFILES);
@@ -141,6 +147,12 @@ export default function App() {
   const [customTrades, setCustomTrades] = useState<Trade[]>([]);
   const [scansByBusiness, setScansByBusiness] = useState<Record<string, VisibilityScan[]>>(
     () => readLocalScans()
+  );
+  const [reviewsByBusiness, setReviewsByBusiness] = useState<Record<string, BusinessReview[]>>(
+    {}
+  );
+  const [postsByBusiness, setPostsByBusiness] = useState<Record<string, GooglePostDraft[]>>(
+    {}
   );
 
   useEffect(() => {
@@ -215,6 +227,35 @@ export default function App() {
   useEffect(() => {
     writeLocalScans(scansByBusiness);
   }, [scansByBusiness]);
+
+  const resolvedActiveBusinessId = isDemoMode ? activeDemoId : userBusiness?.id;
+
+  useEffect(() => {
+    if (!resolvedActiveBusinessId) return;
+    let mounted = true;
+    (async () => {
+      try {
+        const [reviewsList, postsList] = await Promise.all([
+          fetchReviewsListApi(resolvedActiveBusinessId),
+          fetchGooglePostsApi(resolvedActiveBusinessId),
+        ]);
+        if (!mounted) return;
+        setReviewsByBusiness((prev) => ({
+          ...prev,
+          [resolvedActiveBusinessId]: reviewsList,
+        }));
+        setPostsByBusiness((prev) => ({
+          ...prev,
+          [resolvedActiveBusinessId]: postsList,
+        }));
+      } catch {
+        // Ignore si hors ligne ou en cours d'initialisation
+      }
+    })();
+    return () => {
+      mounted = false;
+    };
+  }, [resolvedActiveBusinessId]);
 
   const handleAuthenticated = async (user: AuthUser) => {
     await loadAuthenticatedWorkspace(user);
@@ -611,23 +652,43 @@ export default function App() {
 
           {/* Contenu principal avec marge basse sur mobile pour la barre fixe */}
           <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-6 pb-24 sm:px-6 lg:px-8 lg:py-8 lg:pb-10">
-            {activeTab === 'accueil' && (
-              <HomeView
-                profile={activeProfile}
-                customTrades={customTrades}
-                latestScan={(scansByBusiness[activeProfile.id] ?? [])[0] ?? null}
-                isDemoMode={isDemoMode}
-                activeDemoId={activeDemoId}
-                onSwitchDemo={setActiveDemoId}
-                onExitDemoToAuth={handleExitDemoToAuth}
-                onToggleMission={handleToggleMission}
-                onNavigateReviewsSubTab={(subTab) => {
-                  setReviewsSubTab(subTab);
-                  setActiveTab('avis');
-                }}
-                onNavigate={setActiveTab}
-              />
-            )}
+            {activeTab === 'accueil' && (() => {
+              const liveReviews = reviewsByBusiness[activeProfile.id];
+              const pendingReviewsCount = liveReviews
+                ? liveReviews.filter((r) => r.status === 'pending').length
+                : activeProfile.avisRecents.filter((a) => !a.repondu).length;
+              const livePosts = postsByBusiness[activeProfile.id] ?? [];
+              const oneWeekAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
+              const hasWeeklyPost = livePosts.some(
+                (p) =>
+                  (p.status === 'scheduled' || p.status === 'published') &&
+                  new Date(p.createdAt).getTime() >= oneWeekAgo
+              );
+
+              return (
+                <HomeView
+                  profile={activeProfile}
+                  customTrades={customTrades}
+                  latestScan={(scansByBusiness[activeProfile.id] ?? [])[0] ?? null}
+                  pendingReviewsCount={pendingReviewsCount}
+                  hasWeeklyPost={hasWeeklyPost}
+                  isDemoMode={isDemoMode}
+                  activeDemoId={activeDemoId}
+                  onSwitchDemo={setActiveDemoId}
+                  onExitDemoToAuth={handleExitDemoToAuth}
+                  onToggleMission={handleToggleMission}
+                  onNavigateReviewsSubTab={(subTab) => {
+                    setReviewsSubTab(subTab);
+                    setActiveTab('avis');
+                  }}
+                  onNavigateVisibilitySubTab={(subTab) => {
+                    setVisibilitySubTab(subTab);
+                    setActiveTab('visibilite');
+                  }}
+                  onNavigate={setActiveTab}
+                />
+              );
+            })()}
             {activeTab === 'avis' && (
               <ReviewsView
                 profile={activeProfile}
@@ -636,6 +697,12 @@ export default function App() {
                 onSubTabChange={setReviewsSubTab}
                 onUpdateProfile={handleUpdateProfile}
                 onOpenPublicPreview={handleOpenPublicPreview}
+                onReviewsLoaded={(nextReviews) =>
+                  setReviewsByBusiness((prev) => ({
+                    ...prev,
+                    [activeProfile.id]: nextReviews,
+                  }))
+                }
               />
             )}
             {activeTab === 'visibilite' && (
@@ -643,6 +710,8 @@ export default function App() {
                 profile={activeProfile}
                 customTrades={customTrades}
                 scans={scansByBusiness[activeProfile.id] ?? []}
+                activeSubTab={visibilitySubTab}
+                onSubTabChange={setVisibilitySubTab}
                 onScansUpdated={(nextScans, updatedBusiness) => {
                   setScansByBusiness((prev) => ({
                     ...prev,
@@ -653,6 +722,12 @@ export default function App() {
                   }
                 }}
                 onToggleProofItem={handleToggleProofItem}
+                onPostsSynced={(nextPosts) =>
+                  setPostsByBusiness((prev) => ({
+                    ...prev,
+                    [activeProfile.id]: nextPosts,
+                  }))
+                }
               />
             )}
             {activeTab === 'mini-site' && (

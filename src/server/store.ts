@@ -5,10 +5,16 @@ import { analyzeBusinessHealth } from '../lib/antiSuspension.ts';
 import { sanitizeExternalHttpUrl, slugifyBusinessName } from '../lib/urlSafety.ts';
 import type {
   AuthUser,
+  AutomationSettings,
   BusinessMission,
   BusinessProfile,
   BusinessReview,
   DemoProfileId,
+  GooglePostDraft,
+  GooglePostSource,
+  GooglePostStatus,
+  MessageQueueItem,
+  MessageQueueJobType,
   PublicReviewPageData,
   QrNfcEvent,
   QrNfcSource,
@@ -52,6 +58,11 @@ const reviewCustomersByBusiness = new Map<string, ReviewCustomer[]>();
 const reviewRequestsByBusiness = new Map<string, ReviewRequestRecord[]>();
 const reviewsByBusiness = new Map<string, BusinessReview[]>();
 const qrNfcEventsByBusiness = new Map<string, QrNfcEvent[]>();
+
+// Étape 4 : Automatisation des relances, file d'attente & publications Google
+const automationSettingsByBusiness = new Map<string, AutomationSettings>();
+const messageQueueByBusiness = new Map<string, MessageQueueItem[]>();
+const googlePostsByBusiness = new Map<string, GooglePostDraft[]>();
 
 // Overrides en mémoire pour les profils démo (slug, lien Google, photo, délai)
 const demoOverridesById = new Map<DemoProfileId, Partial<BusinessProfile>>();
@@ -200,6 +211,83 @@ function ensureDemoSeeded(demoId: DemoProfileId): void {
             { id: 'ev-c-6', businessId: demoId, source: 'qr', createdAt: new Date(now - 86400000 * 5).toISOString() },
           ];
     qrNfcEventsByBusiness.set(demoId, seededEvents);
+  }
+  if (!automationSettingsByBusiness.has(demoId)) {
+    automationSettingsByBusiness.set(demoId, createDefaultAutomationSettings(demoId));
+  }
+  if (!messageQueueByBusiness.has(demoId)) {
+    const profile = getDemoBusinessProfile(demoId);
+    const now = Date.now();
+    messageQueueByBusiness.set(demoId, [
+      {
+        id: `${demoId}-job-1`,
+        businessId: demoId,
+        customerId: `${demoId}-cust-1`,
+        customerFirstName: 'Karim',
+        jobType: 'initial',
+        channel: 'whatsapp',
+        recipientInfo: '06 14 88 22 10',
+        messageBody: `Bonjour Karim, merci encore pour votre confiance envers ${profile.nomEntreprise} !`,
+        scheduledFor: new Date(now - 5 * 86400000).toISOString(),
+        status: 'sent',
+        deliveryModeLabel: 'Mode simulation (API Meta non configurée)',
+        executedAt: new Date(now - 5 * 86400000).toISOString(),
+        createdAt: new Date(now - 5 * 86400000).toISOString(),
+      },
+      {
+        id: `${demoId}-job-2`,
+        businessId: demoId,
+        customerId: `${demoId}-cust-1`,
+        customerFirstName: 'Karim',
+        jobType: 'followup_1',
+        channel: 'whatsapp',
+        recipientInfo: '06 14 88 22 10',
+        messageBody: `Bonjour Karim, petit rappel amical suite à votre visite chez ${profile.nomEntreprise}. Votre avis en 20 secondes nous aide beaucoup !`,
+        scheduledFor: new Date(now + 2 * 86400000).toISOString(),
+        status: 'pending',
+        deliveryModeLabel: 'Planifié (J+3)',
+        createdAt: new Date(now - 5 * 86400000).toISOString(),
+      },
+      {
+        id: `${demoId}-job-3`,
+        businessId: demoId,
+        customerId: `${demoId}-cust-3`,
+        customerFirstName: 'Thomas',
+        jobType: 'followup_1',
+        channel: 'whatsapp',
+        recipientInfo: '07 81 30 54 12',
+        messageBody: `Bonjour Thomas, petit rappel amical suite à notre intervention !`,
+        scheduledFor: new Date(now - 11 * 86400000).toISOString(),
+        status: 'cancelled_reviewed',
+        deliveryModeLabel: 'Relance annulée : avis déjà reçu',
+        executedAt: new Date(now - 12 * 86400000).toISOString(),
+        createdAt: new Date(now - 14 * 86400000).toISOString(),
+      },
+    ]);
+  }
+  if (!googlePostsByBusiness.has(demoId)) {
+    const profile = getDemoBusinessProfile(demoId);
+    const now = Date.now();
+    googlePostsByBusiness.set(demoId, [
+      {
+        id: `${demoId}-post-1`,
+        businessId: demoId,
+        source: 'ai_weekly',
+        title:
+          demoId === 'atlas-menuiserie'
+            ? 'Aménagement sur mesure cette semaine sur Lyon'
+            : 'Nouveaux créneaux disponibles au salon cette semaine',
+        caption:
+          demoId === 'atlas-menuiserie'
+            ? `Réalisation et pose soignée de menuiseries intérieures en chêne massif chez un client de ${profile.ville}. Besoin d'un devis clair et rapide ? Contactez ${profile.nomEntreprise} !`
+            : `Toute l'équipe de ${profile.nomEntreprise} vous accueille à ${profile.ville} pour vos coupes, balayages et soins sur mesure. Prenez rendez-vous en un appel !`,
+        qualityScore: 9,
+        qualityFeedback:
+          'Texte clair, localisé et sans jargon technique. Ajoutez une photo lumineuse de votre réalisation pour maximiser les clics.',
+        status: 'draft',
+        createdAt: new Date(now - 2 * 86400000).toISOString(),
+      },
+    ]);
   }
 }
 
@@ -757,6 +845,9 @@ export function createManualReviewRequest(
   reviewCustomersByBusiness.set(business.id, nextCustomers);
   reviewRequestsByBusiness.set(business.id, nextRequests);
 
+  // Étape 4 : File d'attente + relances J+3 et J+7 automatiques
+  enqueueFollowupsForRequest(business, customer, payload.channel, payload.messageText, 'initial');
+
   return {
     blocked: false,
     customer,
@@ -872,6 +963,13 @@ export function processDailyCsvBatchForBusiness(
       createdAt: nowIso,
     };
     requests.unshift(reqRecord);
+    enqueueFollowupsForRequest(
+      business,
+      updated,
+      updated.phone ? 'whatsapp' : 'email',
+      reqRecord.messageText,
+      'csv_batch'
+    );
   }
 
   reviewCustomersByBusiness.set(business.id, current);
@@ -905,6 +1003,12 @@ export function updateReviewCustomerStatus(
   };
   const next = current.map((c, i) => (i === idx ? updated : c));
   reviewCustomersByBusiness.set(businessId, next);
+
+  // Si le client a déposé un avis, annuler immédiatement ses relances en attente
+  if (status === 'reviewed') {
+    cancelPendingFollowupsForCustomer(businessId, customerId);
+  }
+
   return next;
 }
 
@@ -1044,4 +1148,266 @@ export function recordPublicReviewEventBySlug(
   const current = qrNfcEventsByBusiness.get(businessId) ?? [];
   qrNfcEventsByBusiness.set(businessId, [event, ...current].slice(0, 200));
   return getQrNfcStatsForBusiness(businessId);
+}
+
+// --- Étape 4 : Automatisation des relances, File d'attente & Google Posts ---
+
+function createDefaultAutomationSettings(businessId: string): AutomationSettings {
+  return {
+    id: `auto_${businessId}`,
+    businessId,
+    whatsappEnabled: true,
+    emailEnabled: true,
+    autoFollowupEnabled: true,
+    followup1Days: 3,
+    followup2Days: 7,
+    dailyCsvQuota: 10,
+    mondayPhotoReminderEnabled: true,
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+export function getAutomationSettings(businessId: string): AutomationSettings {
+  if (isDemoBusinessId(businessId)) ensureDemoSeeded(businessId);
+  let settings = automationSettingsByBusiness.get(businessId);
+  if (!settings) {
+    settings = createDefaultAutomationSettings(businessId);
+    automationSettingsByBusiness.set(businessId, settings);
+  }
+  return settings;
+}
+
+export function updateAutomationSettings(
+  businessId: string,
+  updates: Partial<
+    Pick<
+      AutomationSettings,
+      | 'whatsappEnabled'
+      | 'emailEnabled'
+      | 'autoFollowupEnabled'
+      | 'followup1Days'
+      | 'followup2Days'
+      | 'dailyCsvQuota'
+      | 'mondayPhotoReminderEnabled'
+    >
+  >
+): AutomationSettings {
+  const current = getAutomationSettings(businessId);
+  const next: AutomationSettings = {
+    ...current,
+    ...updates,
+    followup1Days:
+      typeof updates.followup1Days === 'number' && updates.followup1Days >= 1 && updates.followup1Days <= 30
+        ? Math.round(updates.followup1Days)
+        : current.followup1Days,
+    followup2Days:
+      typeof updates.followup2Days === 'number' && updates.followup2Days >= 2 && updates.followup2Days <= 60
+        ? Math.round(updates.followup2Days)
+        : current.followup2Days,
+    dailyCsvQuota:
+      updates.dailyCsvQuota === 5 || updates.dailyCsvQuota === 10 || updates.dailyCsvQuota === 20
+        ? updates.dailyCsvQuota
+        : current.dailyCsvQuota,
+    updatedAt: new Date().toISOString(),
+  };
+  automationSettingsByBusiness.set(businessId, next);
+  return next;
+}
+
+function enqueueFollowupsForRequest(
+  business: BusinessProfile,
+  customer: ReviewCustomer,
+  channel: ReviewChannel,
+  initialMessage: string,
+  initialJobType: MessageQueueJobType
+): void {
+  const settings = getAutomationSettings(business.id);
+  const queue = [...(messageQueueByBusiness.get(business.id) ?? [])];
+  const now = Date.now();
+  const recipientInfo = customer.phone || customer.email || customer.firstName;
+  const slug = business.slug || slugifyBusinessName(business.nomEntreprise);
+  const reviewUrlHint = `https://avis.businesspro.fr/${slug}`;
+
+  const initialJob: MessageQueueItem = {
+    id: `job_${crypto.randomUUID()}`,
+    businessId: business.id,
+    customerId: customer.id,
+    customerFirstName: customer.firstName,
+    jobType: initialJobType,
+    channel,
+    recipientInfo,
+    messageBody: initialMessage,
+    scheduledFor: new Date(now).toISOString(),
+    status: 'pending',
+    deliveryModeLabel: 'En file pour envoi immédiat',
+    createdAt: new Date(now).toISOString(),
+  };
+
+  const newJobs: MessageQueueItem[] = [initialJob];
+
+  if (settings.autoFollowupEnabled) {
+    const j1Ms = now + settings.followup1Days * 24 * 60 * 60 * 1000;
+    const j2Ms = now + settings.followup2Days * 24 * 60 * 60 * 1000;
+
+    newJobs.push({
+      id: `job_${crypto.randomUUID()}`,
+      businessId: business.id,
+      customerId: customer.id,
+      customerFirstName: customer.firstName,
+      jobType: 'followup_1',
+      channel,
+      recipientInfo,
+      messageBody: `Bonjour ${customer.firstName}, petit rappel suite à notre passage pour ${business.nomEntreprise}. Si vous avez 20 secondes, votre avis Google nous aide énormément : ${reviewUrlHint}`,
+      scheduledFor: new Date(j1Ms).toISOString(),
+      status: 'pending',
+      deliveryModeLabel: `Planifié (J+${settings.followup1Days})`,
+      createdAt: new Date(now).toISOString(),
+    });
+
+    newJobs.push({
+      id: `job_${crypto.randomUUID()}`,
+      businessId: business.id,
+      customerId: customer.id,
+      customerFirstName: customer.firstName,
+      jobType: 'followup_2',
+      channel,
+      recipientInfo,
+      messageBody: `Bonjour ${customer.firstName}, dernier petit mot de ${business.nomEntreprise} : merci encore pour votre confiance ! Votre retour d'expérience compte beaucoup pour notre entreprise locale.`,
+      scheduledFor: new Date(j2Ms).toISOString(),
+      status: 'pending',
+      deliveryModeLabel: `Planifié (J+${settings.followup2Days})`,
+      createdAt: new Date(now).toISOString(),
+    });
+  }
+
+  messageQueueByBusiness.set(business.id, [...newJobs, ...queue].slice(0, 200));
+}
+
+export function cancelPendingFollowupsForCustomer(businessId: string, customerId: string): number {
+  const queue = messageQueueByBusiness.get(businessId);
+  if (!queue) return 0;
+  let cancelledCount = 0;
+  const nowIso = new Date().toISOString();
+  const next = queue.map((job) => {
+    if (
+      job.customerId === customerId &&
+      job.status === 'pending' &&
+      (job.jobType === 'followup_1' || job.jobType === 'followup_2')
+    ) {
+      cancelledCount += 1;
+      return {
+        ...job,
+        status: 'cancelled_reviewed' as const,
+        deliveryModeLabel: 'Relance annulée : avis déjà reçu',
+        executedAt: nowIso,
+      };
+    }
+    return job;
+  });
+  messageQueueByBusiness.set(businessId, next);
+  return cancelledCount;
+}
+
+export function getMessageQueueForBusiness(businessId: string): MessageQueueItem[] {
+  if (isDemoBusinessId(businessId)) ensureDemoSeeded(businessId);
+  return messageQueueByBusiness.get(businessId) ?? [];
+}
+
+export function getAllBusinessIdsWithQueue(): string[] {
+  return Array.from(messageQueueByBusiness.keys());
+}
+
+export function getCustomerInBusiness(businessId: string, customerId: string): ReviewCustomer | null {
+  const list = reviewCustomersByBusiness.get(businessId) ?? [];
+  return list.find((c) => c.id === customerId) ?? null;
+}
+
+export function replaceMessageQueueForBusiness(businessId: string, items: MessageQueueItem[]): void {
+  messageQueueByBusiness.set(businessId, items.slice(0, 200));
+}
+
+export function getGooglePostsForBusiness(businessId: string): GooglePostDraft[] {
+  if (isDemoBusinessId(businessId)) ensureDemoSeeded(businessId);
+  return googlePostsByBusiness.get(businessId) ?? [];
+}
+
+export function createGooglePostDraft(
+  businessId: string,
+  payload: {
+    source: GooglePostSource;
+    title: string;
+    caption: string;
+    imageData?: string;
+    qualityScore: number;
+    qualityFeedback: string;
+    status?: GooglePostStatus;
+    scheduledFor?: string;
+  }
+): { post: GooglePostDraft; posts: GooglePostDraft[] } {
+  if (isDemoBusinessId(businessId)) ensureDemoSeeded(businessId);
+  const existing = googlePostsByBusiness.get(businessId) ?? [];
+  const post: GooglePostDraft = {
+    id: `post_${crypto.randomUUID().slice(0, 8)}`,
+    businessId,
+    source: payload.source,
+    title: payload.title.trim(),
+    caption: payload.caption.trim(),
+    imageData: payload.imageData,
+    qualityScore: Math.min(10, Math.max(1, Math.round(payload.qualityScore))),
+    qualityFeedback: payload.qualityFeedback.trim(),
+    status: payload.status ?? 'draft',
+    scheduledFor: payload.scheduledFor,
+    createdAt: new Date().toISOString(),
+  };
+  const next = [post, ...existing].slice(0, 50);
+  googlePostsByBusiness.set(businessId, next);
+  return { post, posts: next };
+}
+
+export function updateGooglePostDraft(
+  businessId: string,
+  postId: string,
+  updates: Partial<Pick<GooglePostDraft, 'title' | 'caption' | 'status' | 'scheduledFor'>>
+): { post: GooglePostDraft; posts: GooglePostDraft[] } | null {
+  if (isDemoBusinessId(businessId)) ensureDemoSeeded(businessId);
+  const existing = googlePostsByBusiness.get(businessId) ?? [];
+  const idx = existing.findIndex((p) => p.id === postId);
+  if (idx === -1) return null;
+
+  const updated: GooglePostDraft = {
+    ...existing[idx],
+    ...(typeof updates.title === 'string' ? { title: updates.title.trim() } : {}),
+    ...(typeof updates.caption === 'string' ? { caption: updates.caption.trim() } : {}),
+    ...(updates.status ? { status: updates.status } : {}),
+    ...(typeof updates.scheduledFor === 'string' ? { scheduledFor: updates.scheduledFor } : {}),
+  };
+  const next = existing.map((p, i) => (i === idx ? updated : p));
+  googlePostsByBusiness.set(businessId, next);
+  return { post: updated, posts: next };
+}
+
+export function findBusinessBySenderPhone(phoneNumber: string): {
+  userId: string | null;
+  profile: BusinessProfile;
+} | null {
+  const key = normalizePhoneKey(phoneNumber);
+  if (!key) return null;
+  for (const list of businessesByUser.values()) {
+    for (const record of list) {
+      const p1 = normalizePhoneKey(record.profile.telephone);
+      const p2 = normalizePhoneKey(record.profile.whatsappNumber);
+      if ((p1 && p1 === key) || (p2 && p2 === key)) {
+        return { userId: record.userId, profile: record.profile };
+      }
+    }
+  }
+  const atlas = getDemoBusinessProfile('atlas-menuiserie');
+  if (normalizePhoneKey(atlas.telephone) === key || normalizePhoneKey(atlas.whatsappNumber) === key) {
+    return { userId: null, profile: atlas };
+  }
+  const coiff = getDemoBusinessProfile('atelier-coiffure');
+  if (normalizePhoneKey(coiff.telephone) === key || normalizePhoneKey(coiff.whatsappNumber) === key) {
+    return { userId: null, profile: coiff };
+  }
+  return null;
 }

@@ -4,6 +4,7 @@ import {
   Check,
   Copy,
   Flag,
+  Image as ImageIcon,
   Sparkles,
   Star,
 } from 'lucide-react';
@@ -12,6 +13,7 @@ import {
   publishReviewReplyApi,
 } from '../../lib/api';
 import type { BusinessProfile, BusinessReview, Trade } from '../../types';
+import { SocialShareModal } from './SocialShareModal';
 
 interface AiRepliesTabProps {
   profile: BusinessProfile;
@@ -31,6 +33,7 @@ export const AiRepliesTab: React.FC<AiRepliesTabProps> = ({
   const [generatingId, setGeneratingId] = useState<string | null>(null);
   const [savingId, setSavingId] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [socialModalReview, setSocialModalReview] = useState<BusinessReview | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const handleGenerateAi = async (review: BusinessReview) => {
@@ -315,6 +318,17 @@ export const AiRepliesTab: React.FC<AiRepliesTabProps> = ({
                   </button>
                 )}
 
+                {review.rating >= 4 && !isDeleted && (
+                  <button
+                    type="button"
+                    onClick={() => setSocialModalReview(review)}
+                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 text-xs font-bold text-[#1D4ED8] transition-colors hover:bg-blue-100"
+                  >
+                    <ImageIcon className="h-3.5 w-3.5" />
+                    Créer une image pour Facebook / Instagram
+                  </button>
+                )}
+
                 <button
                   type="button"
                   onClick={() => handleToggleDeletedAlert(review)}
@@ -334,6 +348,15 @@ export const AiRepliesTab: React.FC<AiRepliesTabProps> = ({
           );
         })}
       </section>
+
+      {socialModalReview && (
+        <SocialShareModal
+          review={socialModalReview}
+          profile={profile}
+          trade={trade}
+          onClose={() => setSocialModalReview(null)}
+        />
+      )}
     </div>
   );
 };

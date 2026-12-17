@@ -1,20 +1,28 @@
+import crypto from 'crypto';
 import express, { NextFunction, Request, Response } from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
 import { getTradeById, getTradeTemplates } from './src/data/trades.ts';
 import { analyzeBusinessHealth } from './src/lib/antiSuspension.ts';
+import { processMessageQueue } from './src/server/automationWorker.ts';
+import { analyzePostOrGenerateWeeklyWithAi } from './src/server/geminiPosts.ts';
 import {
   addCustomTradeForUser,
   addReviewForBusiness,
   createBusinessForUser,
+  createGooglePostDraft,
   createManualReviewRequest,
+  findBusinessBySenderPhone,
   findBusinessRecordById,
   findReviewRecord,
+  getAutomationSettings,
   getBusinessesForUser,
   getBusinessForUser,
   getCustomTradesForUser,
   getDemoBusinessProfile,
+  getGooglePostsForBusiness,
+  getMessageQueueForBusiness,
   getMissionsForBusiness,
   getPublicReviewPageBySlug,
   getReviewCustomersAndRequests,
@@ -31,8 +39,10 @@ import {
   saveReviewAiDraft,
   saveVisibilityScan,
   toggleMissionForBusiness,
+  updateAutomationSettings,
   updateBusinessForUser,
   updateDemoBusinessOverrides,
+  updateGooglePostDraft,
   updateReviewCustomerStatus,
   verifySessionToken,
 } from './src/server/store.ts';
@@ -42,6 +52,8 @@ import type {
   AuthUser,
   BusinessProfile,
   BusinessReviewStatus,
+  GooglePostSource,
+  GooglePostStatus,
   GridSize,
   QrNfcSource,
   RadiusKm,
@@ -835,6 +847,212 @@ async function createServer() {
     res.status(201).json({ stats });
   });
 
+  // --- Étape 4 : Automatisation des relances, Worker & File d'attente ---
+  app.get('/api/automation/:businessId', (req: AuthenticatedRequest, res) => {
+    const businessId = String(req.params.businessId);
+    resolveBusinessAccess(req, res, businessId, () => {
+      const settings = getAutomationSettings(businessId);
+      const queue = getMessageQueueForBusiness(businessId);
+      const { customers } = getReviewCustomersAndRequests(businessId);
+      res.json({ settings, queue, customers });
+    });
+  });
+
+  app.patch('/api/automation/:businessId', (req: AuthenticatedRequest, res) => {
+    const businessId = String(req.params.businessId);
+    const body = req.body ?? {};
+    resolveBusinessAccess(req, res, businessId, () => {
+      const settings = updateAutomationSettings(businessId, {
+        ...(typeof body.whatsappEnabled === 'boolean' ? { whatsappEnabled: body.whatsappEnabled } : {}),
+        ...(typeof body.emailEnabled === 'boolean' ? { emailEnabled: body.emailEnabled } : {}),
+        ...(typeof body.autoFollowupEnabled === 'boolean'
+          ? { autoFollowupEnabled: body.autoFollowupEnabled }
+          : {}),
+        ...(typeof body.followup1Days === 'number' ? { followup1Days: body.followup1Days } : {}),
+        ...(typeof body.followup2Days === 'number' ? { followup2Days: body.followup2Days } : {}),
+        ...(body.dailyCsvQuota === 5 || body.dailyCsvQuota === 10 || body.dailyCsvQuota === 20
+          ? { dailyCsvQuota: body.dailyCsvQuota }
+          : {}),
+        ...(typeof body.mondayPhotoReminderEnabled === 'boolean'
+          ? { mondayPhotoReminderEnabled: body.mondayPhotoReminderEnabled }
+          : {}),
+      });
+      res.json({ settings });
+    });
+  });
+
+  app.post('/api/cron/process', async (req: AuthenticatedRequest, res) => {
+    const { businessId, simulateNow } = req.body ?? {};
+    if (typeof businessId === 'string' && businessId.trim()) {
+      resolveBusinessAccess(req, res, businessId, async () => {
+        const result = await processMessageQueue({
+          businessId,
+          simulateNow: Boolean(simulateNow),
+        });
+        const { customers } = getReviewCustomersAndRequests(businessId);
+        res.json({ ...result, customers });
+      });
+      return;
+    }
+
+    const cronSecret = process.env['CRON_SECRET']?.trim();
+    const providedSecret =
+      (typeof req.headers['x-cron-secret'] === 'string' ? req.headers['x-cron-secret'] : '') ||
+      (req.headers.authorization?.startsWith('Bearer ')
+        ? req.headers.authorization.slice('Bearer '.length).trim()
+        : '');
+
+    if (cronSecret && providedSecret === cronSecret) {
+      const result = await processMessageQueue({ simulateNow: false });
+      res.json(result);
+      return;
+    }
+
+    requireAuth(req, res, async () => {
+      const result = await processMessageQueue({ simulateNow: false });
+      res.json(result);
+    });
+  });
+
+  // --- Étape 4 : Assistant Photos & Publications Google ---
+  app.get('/api/posts/:businessId', (req: AuthenticatedRequest, res) => {
+    const businessId = String(req.params.businessId);
+    resolveBusinessAccess(req, res, businessId, () => {
+      const posts = getGooglePostsForBusiness(businessId);
+      res.json({ posts });
+    });
+  });
+
+  app.post('/api/posts/analyze-photo', (req: AuthenticatedRequest, res) => {
+    const { businessId, source, imageData, noteHint } = req.body ?? {};
+    if (typeof businessId !== 'string' || !businessId.trim()) {
+      res.status(400).json({ error: 'Identifiant d’entreprise requis.' });
+      return;
+    }
+    const validSources: GooglePostSource[] = ['whatsapp_photo', 'manual_upload', 'ai_weekly'];
+    const safeSource: GooglePostSource = validSources.includes(source) ? source : 'manual_upload';
+    const safeImage =
+      typeof imageData === 'string' && imageData.trim() && isValidTeamPhotoData(imageData)
+        ? imageData
+        : undefined;
+
+    resolveBusinessAccess(req, res, businessId, async (userId, business) => {
+      try {
+        const customTrades = userId ? getCustomTradesForUser(userId) : [];
+        const trade = getTradeById(business.metierId, customTrades);
+        const aiResult = await analyzePostOrGenerateWeeklyWithAi({
+          businessName: business.nomEntreprise,
+          trade,
+          city: business.ville,
+          source: safeSource,
+          imageDataUrl: safeImage,
+          noteHint: typeof noteHint === 'string' ? noteHint : undefined,
+        });
+
+        const saved = createGooglePostDraft(businessId, {
+          source: safeSource,
+          title: aiResult.title,
+          caption: aiResult.caption,
+          imageData: safeImage,
+          qualityScore: aiResult.qualityScore,
+          qualityFeedback: aiResult.qualityFeedback,
+          status: 'draft',
+        });
+
+        res.status(201).json({
+          ...saved,
+          usedGemini: aiResult.usedGemini,
+        });
+      } catch (err) {
+        const message =
+          err instanceof Error && err.message
+            ? err.message
+            : 'Erreur lors de l’analyse IA de la photo.';
+        res.status(502).json({ error: message });
+      }
+    });
+  });
+
+  app.patch('/api/posts/:businessId/:postId', (req: AuthenticatedRequest, res) => {
+    const businessId = String(req.params.businessId);
+    const postId = String(req.params.postId);
+    const { title, caption, status, scheduledFor } = req.body ?? {};
+    const validStatuses: GooglePostStatus[] = ['draft', 'scheduled', 'published'];
+    const safeStatus = validStatuses.includes(status) ? status : undefined;
+
+    resolveBusinessAccess(req, res, businessId, () => {
+      const updated = updateGooglePostDraft(businessId, postId, {
+        ...(typeof title === 'string' ? { title } : {}),
+        ...(typeof caption === 'string' ? { caption } : {}),
+        ...(safeStatus ? { status: safeStatus } : {}),
+        ...(typeof scheduledFor === 'string' ? { scheduledFor } : {}),
+      });
+      if (!updated) {
+        res.status(404).json({ error: 'Publication introuvable.' });
+        return;
+      }
+      res.json(updated);
+    });
+  });
+
+  // --- Étape 4 : Webhooks WhatsApp Cloud API (Meta Graph) ---
+  app.get('/api/webhooks/whatsapp', (req, res) => {
+    const mode = req.query['hub.mode'];
+    const token = req.query['hub.verify_token'];
+    const challenge = req.query['hub.challenge'];
+    const expectedToken = process.env['WHATSAPP_VERIFY_TOKEN']?.trim();
+
+    if (
+      mode === 'subscribe' &&
+      typeof token === 'string' &&
+      typeof challenge === 'string' &&
+      expectedToken
+    ) {
+      const a = Buffer.from(token);
+      const b = Buffer.from(expectedToken);
+      if (a.length === b.length && crypto.timingSafeEqual(a, b)) {
+        res.status(200).type('text/plain').send(challenge);
+        return;
+      }
+    }
+    res.status(403).json({ error: 'Jeton de vérification WhatsApp invalide.' });
+  });
+
+  app.post('/api/webhooks/whatsapp', (req, res) => {
+    try {
+      const entry = req.body?.entry?.[0];
+      const change = entry?.changes?.[0]?.value;
+      const incomingMsg = change?.messages?.[0];
+      const senderPhone = typeof incomingMsg?.from === 'string' ? incomingMsg.from : '';
+      const msgCaption =
+        typeof incomingMsg?.image?.caption === 'string'
+          ? incomingMsg.image.caption
+          : typeof incomingMsg?.text?.body === 'string'
+            ? incomingMsg.text.body
+            : '';
+
+      if (senderPhone) {
+        const matched = findBusinessBySenderPhone(senderPhone);
+        if (matched) {
+          createGooglePostDraft(matched.profile.id, {
+            source: 'whatsapp_photo',
+            title: `Photo WhatsApp reçue · ${matched.profile.nomEntreprise}`,
+            caption:
+              msgCaption.trim() ||
+              `Nouvelle réalisation partagée depuis le terrain par ${matched.profile.nomEntreprise} à ${matched.profile.ville}.`,
+            qualityScore: 8,
+            qualityFeedback:
+              'Photo reçue depuis WhatsApp ! Ouvrez l’onglet Visibilité > Photos & Actualités Google pour la valider.',
+            status: 'draft',
+          });
+        }
+      }
+    } catch {
+      // Toujours accuser réception auprès de Meta
+    }
+    res.status(200).json({ received: true });
+  });
+
   const isProduction = process.env.NODE_ENV === 'production';
 
   if (!isProduction) {
@@ -854,6 +1072,10 @@ async function createServer() {
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`Business Pro Local prêt sur http://localhost:${PORT}`);
+    // Worker planifié toutes les 60 secondes (sans Redis ni BullMQ)
+    setInterval(() => {
+      void processMessageQueue({ simulateNow: false });
+    }, 60_000);
   });
 }
 

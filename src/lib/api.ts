@@ -1,10 +1,15 @@
 import type {
   AuditSummary,
   AuthUser,
+  AutomationSettings,
   BusinessProfile,
   BusinessReview,
   BusinessReviewStatus,
+  GooglePostDraft,
+  GooglePostSource,
+  GooglePostStatus,
   GridSize,
+  MessageQueueItem,
   PublicReviewPageData,
   QrNfcSource,
   QrNfcStats,
@@ -410,5 +415,94 @@ export async function recordPublicReviewEventApi(
   } catch {
     return null;
   }
+}
+
+// --- Étape 4 : Automatisation, File d'attente & Photos / Actualités Google ---
+
+export async function fetchAutomationWorkspaceApi(businessId: string): Promise<{
+  settings: AutomationSettings;
+  queue: MessageQueueItem[];
+  customers: ReviewCustomer[];
+}> {
+  return apiRequest(`/api/automation/${encodeURIComponent(businessId)}`);
+}
+
+export async function updateAutomationSettingsApi(
+  businessId: string,
+  updates: Partial<
+    Pick<
+      AutomationSettings,
+      | 'whatsappEnabled'
+      | 'emailEnabled'
+      | 'autoFollowupEnabled'
+      | 'followup1Days'
+      | 'followup2Days'
+      | 'dailyCsvQuota'
+      | 'mondayPhotoReminderEnabled'
+    >
+  >
+): Promise<AutomationSettings> {
+  const res = await apiRequest<{ settings: AutomationSettings }>(
+    `/api/automation/${encodeURIComponent(businessId)}`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify(updates),
+    }
+  );
+  return res.settings;
+}
+
+export async function processCronQueueNowApi(
+  businessId: string,
+  simulateNow = true
+): Promise<{
+  processedCount: number;
+  sentCount: number;
+  cancelledCount: number;
+  failedCount: number;
+  queue: MessageQueueItem[];
+  customers: ReviewCustomer[];
+}> {
+  return apiRequest('/api/cron/process', {
+    method: 'POST',
+    body: JSON.stringify({ businessId, simulateNow }),
+  });
+}
+
+export async function fetchGooglePostsApi(businessId: string): Promise<GooglePostDraft[]> {
+  const res = await apiRequest<{ posts: GooglePostDraft[] }>(
+    `/api/posts/${encodeURIComponent(businessId)}`
+  );
+  return res.posts;
+}
+
+export async function analyzePhotoOrWeeklyPostApi(payload: {
+  businessId: string;
+  source: GooglePostSource;
+  imageData?: string;
+  noteHint?: string;
+}): Promise<{
+  post: GooglePostDraft;
+  posts: GooglePostDraft[];
+  usedGemini: boolean;
+}> {
+  return apiRequest('/api/posts/analyze-photo', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function updateGooglePostApi(
+  businessId: string,
+  postId: string,
+  updates: Partial<Pick<GooglePostDraft, 'title' | 'caption' | 'status' | 'scheduledFor'>>
+): Promise<{ post: GooglePostDraft; posts: GooglePostDraft[] }> {
+  return apiRequest(
+    `/api/posts/${encodeURIComponent(businessId)}/${encodeURIComponent(postId)}`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify(updates),
+    }
+  );
 }
 

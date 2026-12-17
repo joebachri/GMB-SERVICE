@@ -88,7 +88,57 @@ export interface VisibilityScan {
   createdAt: string;
 }
 
-export type ReviewsSubTab = 'send' | 'qr' | 'csv' | 'replies';
+export type ReviewsSubTab = 'send' | 'qr' | 'csv' | 'replies' | 'automation';
+export type VisibilitySubTab = 'map' | 'protection' | 'posts';
+
+export interface AutomationSettings {
+  id: string;
+  businessId: string;
+  whatsappEnabled: boolean;
+  emailEnabled: boolean;
+  autoFollowupEnabled: boolean;
+  followup1Days: number;
+  followup2Days: number;
+  dailyCsvQuota: 5 | 10 | 20;
+  mondayPhotoReminderEnabled: boolean;
+  updatedAt: string;
+}
+
+export type MessageQueueJobType = 'initial' | 'followup_1' | 'followup_2' | 'csv_batch';
+export type MessageQueueStatus = 'pending' | 'sent' | 'cancelled_reviewed' | 'failed';
+
+export interface MessageQueueItem {
+  id: string;
+  businessId: string;
+  customerId: string;
+  customerFirstName: string;
+  jobType: MessageQueueJobType;
+  channel: ReviewChannel;
+  recipientInfo: string;
+  messageBody: string;
+  scheduledFor: string;
+  status: MessageQueueStatus;
+  deliveryModeLabel: string;
+  executedAt?: string;
+  createdAt: string;
+}
+
+export type GooglePostSource = 'whatsapp_photo' | 'manual_upload' | 'ai_weekly';
+export type GooglePostStatus = 'draft' | 'scheduled' | 'published';
+
+export interface GooglePostDraft {
+  id: string;
+  businessId: string;
+  source: GooglePostSource;
+  title: string;
+  caption: string;
+  imageData?: string;
+  qualityScore: number;
+  qualityFeedback: string;
+  status: GooglePostStatus;
+  scheduledFor?: string;
+  createdAt: string;
+}
 
 export type ReviewCustomerSource = 'manual' | 'csv';
 export type ReviewCustomerStatus =

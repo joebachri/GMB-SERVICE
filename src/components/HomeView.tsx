@@ -9,19 +9,31 @@ import {
   Star,
   Users,
 } from 'lucide-react';
-import { getTradeById, getTradeTemplates, getZoneLabel } from '../data/trades';
-import { AppTab, BusinessProfile, DemoProfileId, ReviewsSubTab, Trade, VisibilityScan } from '../types';
+import { getTradeById, getZoneLabel } from '../data/trades';
+import { buildDynamicWeeklyMissions } from '../lib/dynamicMissions';
+import {
+  AppTab,
+  BusinessProfile,
+  DemoProfileId,
+  ReviewsSubTab,
+  Trade,
+  VisibilityScan,
+  VisibilitySubTab,
+} from '../types';
 
 interface HomeViewProps {
   profile: BusinessProfile;
   customTrades: Trade[];
   latestScan?: VisibilityScan | null;
+  pendingReviewsCount: number;
+  hasWeeklyPost: boolean;
   isDemoMode: boolean;
   activeDemoId: DemoProfileId;
   onSwitchDemo: (id: DemoProfileId) => void;
   onExitDemoToAuth: () => void;
   onToggleMission: (missionId: string) => void;
   onNavigateReviewsSubTab: (subTab: ReviewsSubTab) => void;
+  onNavigateVisibilitySubTab: (subTab: VisibilitySubTab) => void;
   onNavigate: (tab: AppTab) => void;
 }
 
@@ -29,16 +41,25 @@ export const HomeView: React.FC<HomeViewProps> = ({
   profile,
   customTrades,
   latestScan,
+  pendingReviewsCount,
+  hasWeeklyPost,
   isDemoMode,
   activeDemoId,
   onSwitchDemo,
   onExitDemoToAuth,
   onToggleMission,
   onNavigateReviewsSubTab,
+  onNavigateVisibilitySubTab,
   onNavigate,
 }) => {
   const trade = getTradeById(profile.metierId, customTrades);
-  const { missions } = getTradeTemplates(trade, profile.ville);
+  const missions = buildDynamicWeeklyMissions({
+    profile,
+    trade,
+    pendingReviewsCount,
+    hasWeeklyPost,
+    hasRecentScan: Boolean(latestScan || profile.latestScanSummary),
+  });
   const completedCount = missions.filter((m) =>
     profile.missionsTermineesIds.includes(m.id)
   ).length;
@@ -191,29 +212,48 @@ export const HomeView: React.FC<HomeViewProps> = ({
           <div className="divide-y divide-slate-100 border-t border-slate-100">
             {missions.map((mission) => {
               const checked = profile.missionsTermineesIds.includes(mission.id);
+              const handleOpenMissionAction = () => {
+                if (mission.actionTab === 'avis' && mission.reviewsSubTab) {
+                  onNavigateReviewsSubTab(mission.reviewsSubTab);
+                } else if (mission.actionTab === 'visibilite' && mission.visibilitySubTab) {
+                  onNavigateVisibilitySubTab(mission.visibilitySubTab);
+                } else if (mission.actionTab) {
+                  onNavigate(mission.actionTab);
+                }
+              };
+
               return (
-                <button
+                <div
                   key={mission.id}
-                  type="button"
-                  onClick={() => onToggleMission(mission.id)}
-                  className="flex min-h-[68px] w-full items-start gap-3.5 py-4 text-left transition-colors hover:bg-slate-50/70"
+                  className="flex min-h-[68px] items-start gap-3.5 py-4"
                 >
-                  <span className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center">
+                  <button
+                    type="button"
+                    onClick={() => onToggleMission(mission.id)}
+                    aria-label={
+                      checked
+                        ? `Marquer "${mission.titre}" comme à faire`
+                        : `Marquer "${mission.titre}" comme terminée`
+                    }
+                    className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition-colors hover:bg-slate-100"
+                  >
                     {checked ? (
                       <CheckCircle2 className="h-6 w-6 text-[#16A34A]" />
                     ) : (
                       <Circle className="h-6 w-6 text-slate-300" />
                     )}
-                  </span>
+                  </button>
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-baseline justify-between gap-2">
-                      <span
-                        className={`text-base font-semibold ${
+                      <button
+                        type="button"
+                        onClick={() => onToggleMission(mission.id)}
+                        className={`text-left text-base font-semibold ${
                           checked ? 'text-slate-500 line-through' : 'text-slate-900'
                         }`}
                       >
                         {mission.titre}
-                      </span>
+                      </button>
                       <span className="font-mono-nums text-xs font-medium text-slate-400">
                         {mission.dureeEstimee}
                       </span>
@@ -221,8 +261,18 @@ export const HomeView: React.FC<HomeViewProps> = ({
                     <p className="mt-1 text-sm leading-relaxed text-slate-600">
                       {mission.detail}
                     </p>
+                    {mission.actionLabel && !checked && (
+                      <button
+                        type="button"
+                        onClick={handleOpenMissionAction}
+                        className="mt-2 inline-flex items-center gap-1 text-xs font-bold text-[#1D4ED8] hover:underline"
+                      >
+                        <span>{mission.actionLabel}</span>
+                        <ArrowRight className="h-3.5 w-3.5" />
+                      </button>
+                    )}
                   </div>
-                </button>
+                </div>
               );
             })}
           </div>
