@@ -19,8 +19,26 @@ import { PublicHeader } from './PublicHeader';
 
 export type FreeToolTab = 'audit' | 'qr' | 'calculator';
 
+export interface AuditPrefillData {
+  name?: string;
+  city?: string;
+  trade?: string;
+}
+
+function resolveTradeIdFromParam(rawTrade?: string): string | null {
+  const cleaned = (rawTrade || '').trim().toLowerCase();
+  if (!cleaned) return null;
+  const exactId = TRADES.find((t) => t.id.toLowerCase() === cleaned);
+  if (exactId) return exactId.id;
+  const exactName = TRADES.find((t) => t.name.toLowerCase() === cleaned);
+  if (exactName) return exactName.id;
+  const partialName = TRADES.find((t) => t.name.toLowerCase().includes(cleaned));
+  return partialName ? partialName.id : null;
+}
+
 interface PublicFreeToolsPageProps {
   initialTool?: FreeToolTab;
+  initialAuditPrefill?: AuditPrefillData | null;
   isAuthenticatedOrDemo: boolean;
   onNavigateLanding: (sectionId?: string) => void;
   onNavigateLegal: (page: 'mentions-legales' | 'confidentialite' | 'cgu') => void;
@@ -31,6 +49,7 @@ interface PublicFreeToolsPageProps {
 
 export const PublicFreeToolsPage: React.FC<PublicFreeToolsPageProps> = ({
   initialTool = 'audit',
+  initialAuditPrefill = null,
   isAuthenticatedOrDemo,
   onNavigateLanding,
   onNavigateLegal,
@@ -45,14 +64,49 @@ export const PublicFreeToolsPage: React.FC<PublicFreeToolsPageProps> = ({
   }, [initialTool]);
 
   // --- Outil 1 : Audit gratuit ---
-  const [auditName, setAuditName] = useState('Menuiserie Moreau');
-  const [auditCity, setAuditCity] = useState('Nantes');
-  const [auditTradeId, setAuditTradeId] = useState('menuisier');
+  const [auditName, setAuditName] = useState(
+    () => initialAuditPrefill?.name?.trim() || 'Menuiserie Moreau'
+  );
+  const [auditCity, setAuditCity] = useState(
+    () => initialAuditPrefill?.city?.trim() || 'Nantes'
+  );
+  const [auditTradeId, setAuditTradeId] = useState(
+    () => resolveTradeIdFromParam(initialAuditPrefill?.trade) || 'menuisier'
+  );
   const [auditRating, setAuditRating] = useState('4.4');
   const [auditReviews, setAuditReviews] = useState('14');
   const [auditHasWebsite, setAuditHasWebsite] = useState(false);
   const [auditWebsiteUrl, setAuditWebsiteUrl] = useState('');
-  const [auditSubmitted, setAuditSubmitted] = useState(false);
+  const [auditSubmitted, setAuditSubmitted] = useState(() =>
+    Boolean(
+      initialAuditPrefill?.name?.trim() ||
+        initialAuditPrefill?.city?.trim() ||
+        initialAuditPrefill?.trade?.trim()
+    )
+  );
+
+  useEffect(() => {
+    if (!initialAuditPrefill) return;
+    const hasPrefill = Boolean(
+      initialAuditPrefill.name?.trim() ||
+        initialAuditPrefill.city?.trim() ||
+        initialAuditPrefill.trade?.trim()
+    );
+    if (!hasPrefill) return;
+
+    if (initialAuditPrefill.name?.trim()) {
+      setAuditName(initialAuditPrefill.name.trim());
+    }
+    if (initialAuditPrefill.city?.trim()) {
+      setAuditCity(initialAuditPrefill.city.trim());
+    }
+    const matchedTradeId = resolveTradeIdFromParam(initialAuditPrefill.trade);
+    if (matchedTradeId) {
+      setAuditTradeId(matchedTradeId);
+    }
+    setActiveTool('audit');
+    setAuditSubmitted(true);
+  }, [initialAuditPrefill]);
 
   const auditResult = useMemo(() => {
     const trade = getTradeById(auditTradeId);

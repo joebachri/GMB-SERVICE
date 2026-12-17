@@ -426,3 +426,95 @@ export interface BillingStatusSummary {
   planLabel: string;
 }
 
+export type ProspectPipelineStatus = 'to_contact' | 'contacted' | 'demo_sent' | 'signed';
+
+export interface FounderProspect {
+  id: string;
+  businessName: string;
+  tradeId: string;
+  tradeName: string;
+  city: string;
+  phone: string;
+  hasWebsite: boolean;
+  websiteUrl?: string;
+  googleRating: number;
+  reviewCount: number;
+  opportunityScore: number;
+  pipelineStatus: ProspectPipelineStatus;
+  aiPitchScript?: string;
+  notes?: string;
+  isSimulated?: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface FounderProspectSearchResult {
+  id: string;
+  businessName: string;
+  tradeId: string;
+  tradeName: string;
+  city: string;
+  phone: string;
+  hasWebsite: boolean;
+  websiteUrl?: string;
+  googleRating: number;
+  reviewCount: number;
+  opportunityScore: number;
+  reasons: string[];
+  isSimulated: boolean;
+}
+
+export interface AdminBusinessOverviewRow {
+  id: string;
+  nomEntreprise: string;
+  tradeName: string;
+  ville: string;
+  ownerEmail?: string;
+  isDemo: boolean;
+  plan: SubscriptionPlan;
+  billingCycle: BillingCycle;
+  status: SubscriptionStatus;
+  planLabel: string;
+  trialEndsAt: string;
+  reviewRequestsUsed: number;
+  whatsappQuota: number;
+  geogridScansUsed: number;
+  geogridQuota: number;
+  scoreSante: number;
+}
+
+export interface AdminOverviewData {
+  kpis: {
+    totalUsers: number;
+    totalBusinesses: number;
+    registeredBusinesses: number;
+    activeTrials: number;
+    paidSubscribers: number;
+    estimatedMrrEur: number;
+    totalReviewRequestsSent: number;
+    totalVisibilityScans: number;
+  };
+  planBreakdown: {
+    trial: number;
+    essentiel: number;
+    autopilote: number;
+  };
+  businesses: AdminBusinessOverviewRow[];
+}
+
+export interface SystemApiStatusItem {
+  key: string;
+  label: string;
+  envVars: string[];
+  configured: boolean;
+  modeLabel: string;
+  description: string;
+}
+
+export interface AdminSystemStatusData {
+  adminEmailsConfigured: boolean;
+  items: SystemApiStatusItem[];
+  envTemplate: string;
+}
+
+

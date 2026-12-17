@@ -4,6 +4,9 @@ import { getTradeById, getTradeTemplates } from '../data/trades.ts';
 import { analyzeBusinessHealth } from '../lib/antiSuspension.ts';
 import { sanitizeExternalHttpUrl, slugifyBusinessName } from '../lib/urlSafety.ts';
 import type {
+  AdminBusinessOverviewRow,
+  AdminOverviewData,
+  AdminSystemStatusData,
   AiVisibilityCheck,
   AuthUser,
   AutomationSettings,
@@ -14,6 +17,7 @@ import type {
   BusinessProfile,
   BusinessReview,
   DemoProfileId,
+  FounderProspect,
   GooglePostDraft,
   GooglePostSource,
   GooglePostStatus,
@@ -24,6 +28,7 @@ import type {
   MiniSiteGalleryItem,
   MiniSiteServiceItem,
   MiniSiteThemeStyle,
+  ProspectPipelineStatus,
   PublicMiniSiteData,
   PublicReviewPageData,
   QrNfcEvent,
@@ -41,6 +46,7 @@ import type {
   SubscriptionPlan,
   SubscriptionRecord,
   SubscriptionStatus,
+  SystemApiStatusItem,
   Trade,
   UsageCounterRecord,
   VisibilityScan,
@@ -2272,4 +2278,551 @@ export function getBillingPortalPreview(businessId: string): {
     ],
   };
 }
+
+// --- Étape 7 : Espace Fondateur Privé (/admin), CRM Prospection & État Système ---
+
+interface AdminSessionRecord {
+  token: string;
+  email: string;
+  mode: 'email_allowlist' | 'pin_preview';
+  createdAt: number;
+}
+
+const adminSessionsByToken = new Map<string, AdminSessionRecord>();
+const founderProspectsMap = new Map<string, FounderProspect>();
+let founderProspectsSeeded = false;
+
+function ensureFounderProspectsSeeded(): void {
+  if (founderProspectsSeeded) return;
+  founderProspectsSeeded = true;
+  const now = Date.now();
+  const initial: FounderProspect[] = [
+    {
+      id: 'pros_garnier_01',
+      businessName: 'Électricité Garnier & Fils',
+      tradeId: 'electricien',
+      tradeName: 'Électricien',
+      city: 'Lyon',
+      phone: '06 24 18 47 92',
+      hasWebsite: false,
+      googleRating: 3.9,
+      reviewCount: 6,
+      opportunityScore: 95,
+      pipelineStatus: 'to_contact',
+      notes: 'Fiche sans site web, dernier avis date de 8 mois.',
+      isSimulated: true,
+      createdAt: new Date(now - 3 * 86400000).toISOString(),
+      updatedAt: new Date(now - 3 * 86400000).toISOString(),
+    },
+    {
+      id: 'pros_bernard_02',
+      businessName: 'Couverture Bernard',
+      tradeId: 'couvreur',
+      tradeName: 'Couvreur',
+      city: 'Villeurbanne',
+      phone: '07 68 41 95 10',
+      hasWebsite: false,
+      googleRating: 4.2,
+      reviewCount: 11,
+      opportunityScore: 85,
+      pipelineStatus: 'contacted',
+      notes: 'Message WhatsApp envoyé mardi matin, intéressé par le Mini-Site.',
+      isSimulated: true,
+      createdAt: new Date(now - 5 * 86400000).toISOString(),
+      updatedAt: new Date(now - 1 * 86400000).toISOString(),
+    },
+    {
+      id: 'pros_lefevre_03',
+      businessName: 'Plomberie Lefèvre',
+      tradeId: 'plombier',
+      tradeName: 'Plombier',
+      city: 'Bordeaux',
+      phone: '06 82 14 63 55',
+      hasWebsite: true,
+      websiteUrl: 'https://plomberie-lefevre-exemple.fr',
+      googleRating: 4.1,
+      reviewCount: 13,
+      opportunityScore: 65,
+      pipelineStatus: 'demo_sent',
+      notes: 'Lien d’audit pré-rempli envoyé, rappel prévu vendredi.',
+      isSimulated: true,
+      createdAt: new Date(now - 7 * 86400000).toISOString(),
+      updatedAt: new Date(now - 2 * 86400000).toISOString(),
+    },
+    {
+      id: 'pros_moreau_04',
+      businessName: 'Carrelage Moreau',
+      tradeId: 'carreleur',
+      tradeName: 'Carreleur',
+      city: 'Nantes',
+      phone: '06 51 73 20 84',
+      hasWebsite: false,
+      googleRating: 4.6,
+      reviewCount: 9,
+      opportunityScore: 78,
+      pipelineStatus: 'signed',
+      notes: 'Passé sur Autopilote après test du générateur QR.',
+      isSimulated: true,
+      createdAt: new Date(now - 12 * 86400000).toISOString(),
+      updatedAt: new Date(now - 4 * 86400000).toISOString(),
+    },
+  ];
+  for (const item of initial) {
+    founderProspectsMap.set(item.id, item);
+  }
+}
+
+export function getAdminSecurityConfig(): {
+  adminEmails: string[];
+  adminEmailsConfigured: boolean;
+  adminPinEnvConfigured: boolean;
+  effectivePreviewPin: string | null;
+} {
+  const rawEmails = process.env['ADMIN_EMAILS'] || '';
+  const adminEmails = rawEmails
+    .split(',')
+    .map((e) => e.trim().toLowerCase())
+    .filter(Boolean);
+  const adminEmailsConfigured = adminEmails.length > 0;
+  const envPin = process.env['ADMIN_PIN']?.trim() || '';
+  const adminPinEnvConfigured = envPin.length > 0;
+  const effectivePreviewPin = adminEmailsConfigured
+    ? null
+    : envPin || '2026';
+
+  return {
+    adminEmails,
+    adminEmailsConfigured,
+    adminPinEnvConfigured,
+    effectivePreviewPin,
+  };
+}
+
+export function isEmailInAdminAllowlist(email: string): boolean {
+  const { adminEmails } = getAdminSecurityConfig();
+  return adminEmails.includes(email.trim().toLowerCase());
+}
+
+export function issueAdminSessionToken(
+  email: string,
+  mode: 'email_allowlist' | 'pin_preview'
+): string {
+  const token = `adm_${crypto.randomBytes(32).toString('hex')}`;
+  adminSessionsByToken.set(token, {
+    token,
+    email,
+    mode,
+    createdAt: Date.now(),
+  });
+  return token;
+}
+
+export function verifyAdminSessionToken(token: string): AdminSessionRecord | null {
+  const record = adminSessionsByToken.get(token);
+  if (!record) return null;
+  // Expire après 12h
+  if (Date.now() - record.createdAt > 12 * 60 * 60 * 1000) {
+    adminSessionsByToken.delete(token);
+    return null;
+  }
+  const { adminEmailsConfigured, adminEmails } = getAdminSecurityConfig();
+  if (adminEmailsConfigured) {
+    if (record.mode !== 'email_allowlist' || !adminEmails.includes(record.email.toLowerCase())) {
+      return null;
+    }
+  }
+  return record;
+}
+
+export function revokeAdminSessionToken(token: string): void {
+  adminSessionsByToken.delete(token);
+}
+
+export function getFounderProspects(): FounderProspect[] {
+  ensureFounderProspectsSeeded();
+  return Array.from(founderProspectsMap.values()).sort(
+    (a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()
+  );
+}
+
+export function getFounderProspectById(id: string): FounderProspect | null {
+  ensureFounderProspectsSeeded();
+  return founderProspectsMap.get(id) ?? null;
+}
+
+export function createOrUpdateFounderProspect(payload: {
+  businessName: string;
+  tradeId: string;
+  tradeName: string;
+  city: string;
+  phone?: string;
+  hasWebsite: boolean;
+  websiteUrl?: string;
+  googleRating: number;
+  reviewCount: number;
+  opportunityScore: number;
+  pipelineStatus?: ProspectPipelineStatus;
+  notes?: string;
+  isSimulated?: boolean;
+}): FounderProspect {
+  ensureFounderProspectsSeeded();
+  const cleanName = payload.businessName.trim();
+  const cleanCity = payload.city.trim();
+
+  for (const existing of founderProspectsMap.values()) {
+    if (
+      existing.businessName.toLowerCase() === cleanName.toLowerCase() &&
+      existing.city.toLowerCase() === cleanCity.toLowerCase()
+    ) {
+      return existing;
+    }
+  }
+
+  const nowIso = new Date().toISOString();
+  const validStatuses: ProspectPipelineStatus[] = ['to_contact', 'contacted', 'demo_sent', 'signed'];
+  const safeStatus: ProspectPipelineStatus =
+    payload.pipelineStatus && validStatuses.includes(payload.pipelineStatus)
+      ? payload.pipelineStatus
+      : 'to_contact';
+
+  const record: FounderProspect = {
+    id: `pros_${crypto.randomUUID().slice(0, 8)}`,
+    businessName: cleanName.slice(0, 120),
+    tradeId: payload.tradeId,
+    tradeName: payload.tradeName.slice(0, 80),
+    city: cleanCity.slice(0, 80),
+    phone: (payload.phone || 'Non renseigné').trim().slice(0, 40),
+    hasWebsite: Boolean(payload.hasWebsite),
+    websiteUrl: sanitizeExternalHttpUrl(payload.websiteUrl),
+    googleRating: Number(payload.googleRating || 4.0),
+    reviewCount: Math.max(0, Math.round(Number(payload.reviewCount || 0))),
+    opportunityScore: Math.min(100, Math.max(0, Math.round(Number(payload.opportunityScore || 50)))),
+    pipelineStatus: safeStatus,
+    notes: payload.notes?.trim().slice(0, 800),
+    isSimulated: Boolean(payload.isSimulated),
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  };
+
+  founderProspectsMap.set(record.id, record);
+  return record;
+}
+
+export function patchFounderProspect(
+  id: string,
+  updates: Partial<Pick<FounderProspect, 'pipelineStatus' | 'aiPitchScript' | 'notes'>>
+): FounderProspect | null {
+  ensureFounderProspectsSeeded();
+  const existing = founderProspectsMap.get(id);
+  if (!existing) return null;
+
+  const validStatuses: ProspectPipelineStatus[] = ['to_contact', 'contacted', 'demo_sent', 'signed'];
+  const safeStatus =
+    updates.pipelineStatus && validStatuses.includes(updates.pipelineStatus)
+      ? updates.pipelineStatus
+      : existing.pipelineStatus;
+
+  const updated: FounderProspect = {
+    ...existing,
+    pipelineStatus: safeStatus,
+    ...(typeof updates.aiPitchScript === 'string'
+      ? { aiPitchScript: updates.aiPitchScript.slice(0, 4000) }
+      : {}),
+    ...(typeof updates.notes === 'string' ? { notes: updates.notes.slice(0, 800) } : {}),
+    updatedAt: new Date().toISOString(),
+  };
+
+  founderProspectsMap.set(id, updated);
+  return updated;
+}
+
+export function getAdminOverviewData(): AdminOverviewData {
+  const rows: AdminBusinessOverviewRow[] = [];
+  let registeredBusinesses = 0;
+
+  // 1. Entreprises créées par les utilisateurs inscrits
+  for (const [userId, records] of businessesByUser.entries()) {
+    const owner = usersById.get(userId);
+    const customTrades = getCustomTradesForUser(userId);
+    for (const rec of records) {
+      registeredBusinesses += 1;
+      const trade = getTradeById(rec.profile.metierId, customTrades);
+      const billing = getBillingStatusForBusiness(rec.profile.id);
+      rows.push({
+        id: rec.profile.id,
+        nomEntreprise: rec.profile.nomEntreprise,
+        tradeName: trade.name,
+        ville: rec.profile.ville,
+        ownerEmail: owner?.email,
+        isDemo: false,
+        plan: billing.subscription.plan,
+        billingCycle: billing.subscription.billingCycle,
+        status: billing.subscription.status,
+        planLabel: billing.planLabel,
+        trialEndsAt: billing.subscription.trialEndsAt,
+        reviewRequestsUsed: billing.usage.reviewRequestsUsed,
+        whatsappQuota: billing.subscription.whatsappQuota,
+        geogridScansUsed: billing.usage.geogridScansUsed,
+        geogridQuota: billing.subscription.geogridQuota,
+        scoreSante: rec.profile.scoreSante,
+      });
+    }
+  }
+
+  // 2. Profils démo (suivis séparément mais pilotables)
+  const demoIds: DemoProfileId[] = ['atlas-menuiserie', 'atelier-coiffure'];
+  for (const demoId of demoIds) {
+    ensureDemoSeeded(demoId);
+    const profile = getDemoBusinessProfile(demoId);
+    const trade = getTradeById(profile.metierId);
+    const billing = getBillingStatusForBusiness(demoId);
+    rows.push({
+      id: demoId,
+      nomEntreprise: profile.nomEntreprise,
+      tradeName: trade.name,
+      ville: profile.ville,
+      ownerEmail: 'aperçu-démo',
+      isDemo: true,
+      plan: billing.subscription.plan,
+      billingCycle: billing.subscription.billingCycle,
+      status: billing.subscription.status,
+      planLabel: billing.planLabel,
+      trialEndsAt: billing.subscription.trialEndsAt,
+      reviewRequestsUsed: billing.usage.reviewRequestsUsed,
+      whatsappQuota: billing.subscription.whatsappQuota,
+      geogridScansUsed: billing.usage.geogridScansUsed,
+      geogridQuota: billing.subscription.geogridQuota,
+      scoreSante: profile.scoreSante,
+    });
+  }
+
+  let trialCount = 0;
+  let essentielCount = 0;
+  let autopiloteCount = 0;
+  let activeTrials = 0;
+  let paidSubscribers = 0;
+  let estimatedMrrEur = 0;
+  let totalReviewRequestsSent = 0;
+  let totalVisibilityScans = 0;
+
+  for (const row of rows) {
+    if (row.plan === 'trial') {
+      trialCount += 1;
+      if (row.status === 'trialing') activeTrials += 1;
+    } else if (row.plan === 'essentiel') {
+      essentielCount += 1;
+      if (!row.isDemo && row.status === 'active') {
+        paidSubscribers += 1;
+        estimatedMrrEur += row.billingCycle === 'yearly' ? 24 : 29;
+      }
+    } else if (row.plan === 'autopilote') {
+      autopiloteCount += 1;
+      if (!row.isDemo && row.status === 'active') {
+        paidSubscribers += 1;
+        estimatedMrrEur += row.billingCycle === 'yearly' ? 49 : 59;
+      }
+    }
+    totalReviewRequestsSent += row.reviewRequestsUsed;
+    totalVisibilityScans += row.geogridScansUsed;
+  }
+
+  return {
+    kpis: {
+      totalUsers: usersById.size,
+      totalBusinesses: rows.length,
+      registeredBusinesses,
+      activeTrials,
+      paidSubscribers,
+      estimatedMrrEur,
+      totalReviewRequestsSent,
+      totalVisibilityScans,
+    },
+    planBreakdown: {
+      trial: trialCount,
+      essentiel: essentielCount,
+      autopilote: autopiloteCount,
+    },
+    businesses: rows,
+  };
+}
+
+export function adminUpdateBusinessPlan(
+  businessId: string,
+  payload: {
+    plan?: SubscriptionPlan;
+    billingCycle?: BillingCycle;
+    status?: SubscriptionStatus;
+    extendTrialDays?: number;
+  }
+): BillingStatusSummary | null {
+  const found = findBusinessRecordById(businessId);
+  if (!found) return null;
+
+  const current = getOrCreateSubscription(businessId);
+  const nextPlan = payload.plan ?? current.plan;
+  const nextCycle = payload.billingCycle ?? current.billingCycle;
+  const nextStatus =
+    payload.status ??
+    (nextPlan === 'trial' ? 'trialing' : current.status === 'trialing' ? 'active' : current.status);
+  const quotas = getPlanQuotas(nextPlan);
+
+  let nextTrialEndsAt = current.trialEndsAt;
+  if (typeof payload.extendTrialDays === 'number' && payload.extendTrialDays > 0) {
+    const baseMs = Math.max(Date.now(), new Date(current.trialEndsAt).getTime());
+    nextTrialEndsAt = new Date(baseMs + payload.extendTrialDays * 24 * 60 * 60 * 1000).toISOString();
+  }
+
+  const updated: SubscriptionRecord = {
+    ...current,
+    plan: nextPlan,
+    billingCycle: nextCycle,
+    status: nextStatus,
+    trialEndsAt: nextTrialEndsAt,
+    currentPeriodEnd: nextTrialEndsAt,
+    whatsappQuota: quotas.whatsappQuota,
+    geogridQuota: quotas.geogridQuota,
+    updatedAt: new Date().toISOString(),
+  };
+
+  subscriptionsByBusiness.set(businessId, updated);
+  return getBillingStatusForBusiness(businessId);
+}
+
+export function getAdminSystemStatusData(): AdminSystemStatusData {
+  const hasVar = (name: string): boolean => {
+    const val = process.env[name]?.trim();
+    return Boolean(val && !val.startsWith('MY_'));
+  };
+
+  const { adminEmailsConfigured } = getAdminSecurityConfig();
+
+  const items: SystemApiStatusItem[] = [
+    {
+      key: 'postgres',
+      label: 'Base de données Cloud SQL (PostgreSQL)',
+      envVars: ['DATABASE_URL'],
+      configured: hasVar('DATABASE_URL'),
+      modeLabel: hasVar('DATABASE_URL') ? 'Connectée en réel' : 'Mode mémoire serveur (aperçu)',
+      description: 'Persistance relationnelle pour comptes, fiches, abonnements et CRM fondateur.',
+    },
+    {
+      key: 'firebase_auth',
+      label: 'Authentification Firebase',
+      envVars: ['FIREBASE_PROJECT_ID', 'VITE_FIREBASE_API_KEY'],
+      configured: hasVar('FIREBASE_PROJECT_ID') || hasVar('VITE_FIREBASE_API_KEY'),
+      modeLabel:
+        hasVar('FIREBASE_PROJECT_ID') || hasVar('VITE_FIREBASE_API_KEY')
+          ? 'Connectée en réel'
+          : 'Sessions serveur sécurisées actives',
+      description: 'Connexion Google / e-mail multi-appareils pour les comptes clients.',
+    },
+    {
+      key: 'admin_security',
+      label: 'Accès Fondateur (/admin)',
+      envVars: ['ADMIN_EMAILS', 'ADMIN_PIN'],
+      configured: adminEmailsConfigured,
+      modeLabel: adminEmailsConfigured
+        ? 'Restreint aux e-mails fondateurs'
+        : 'Mode aperçu par code PIN (à verrouiller avant prod)',
+      description: 'Liste blanche ADMIN_EMAILS séparée par des virgules sur Google Cloud Run.',
+    },
+    {
+      key: 'gemini',
+      label: 'Gemini AI (Réponses avis, Photos, Mini-Site, Pitch)',
+      envVars: ['GEMINI_API_KEY'],
+      configured: hasVar('GEMINI_API_KEY'),
+      modeLabel: hasVar('GEMINI_API_KEY') ? 'Connectée en réel' : 'Mode simulation actif',
+      description: 'Rédaction automatique des réponses aux avis, publications et scripts fondateurs.',
+    },
+    {
+      key: 'dataforseo',
+      label: 'DataForSEO (Cartes Google Maps réelles)',
+      envVars: ['DATAFORSEO_LOGIN', 'DATAFORSEO_PASSWORD'],
+      configured: hasVar('DATAFORSEO_LOGIN') && hasVar('DATAFORSEO_PASSWORD'),
+      modeLabel:
+        hasVar('DATAFORSEO_LOGIN') && hasVar('DATAFORSEO_PASSWORD')
+          ? 'Connectée en réel'
+          : 'Mode simulation actif',
+      description: 'Positions exactes par quartier sur la carte GeoGrid et scanner de prospects.',
+    },
+    {
+      key: 'google_places',
+      label: 'Google Places API (Auto-remplissage & Scanner)',
+      envVars: ['GOOGLE_PLACES_API_KEY'],
+      configured: hasVar('GOOGLE_PLACES_API_KEY'),
+      modeLabel: hasVar('GOOGLE_PLACES_API_KEY') ? 'Connectée en réel' : 'Mode simulation actif',
+      description: 'Recherche d’entreprises réelles pendant l’onboarding et la chasse aux prospects.',
+    },
+    {
+      key: 'whatsapp',
+      label: 'WhatsApp Business Cloud API (Meta)',
+      envVars: ['WHATSAPP_TOKEN', 'WHATSAPP_PHONE_NUMBER_ID', 'WHATSAPP_VERIFY_TOKEN'],
+      configured: hasVar('WHATSAPP_TOKEN') && hasVar('WHATSAPP_PHONE_NUMBER_ID'),
+      modeLabel:
+        hasVar('WHATSAPP_TOKEN') && hasVar('WHATSAPP_PHONE_NUMBER_ID')
+          ? 'Connectée en réel'
+          : 'Mode simulation actif',
+      description: 'Envoi automatique des demandes d’avis et relances J+3 / J+7 via WhatsApp.',
+    },
+    {
+      key: 'resend',
+      label: 'Resend (E-mails transactionnels & relances)',
+      envVars: ['RESEND_API_KEY', 'RESEND_FROM_EMAIL'],
+      configured: hasVar('RESEND_API_KEY'),
+      modeLabel: hasVar('RESEND_API_KEY') ? 'Connectée en réel' : 'Mode simulation actif',
+      description: 'Envoi des demandes d’avis et rappels par e-mail professionnel.',
+    },
+    {
+      key: 'stripe',
+      label: 'Stripe Checkout & Webhooks',
+      envVars: ['STRIPE_SECRET_KEY', 'STRIPE_WEBHOOK_SECRET'],
+      configured: hasVar('STRIPE_SECRET_KEY') && hasVar('STRIPE_WEBHOOK_SECRET'),
+      modeLabel:
+        hasVar('STRIPE_SECRET_KEY') && hasVar('STRIPE_WEBHOOK_SECRET')
+          ? 'Connectée en réel'
+          : 'Mode simulation actif',
+      description: 'Encaissement des abonnements Essentiel / Autopilote et synchronisation webhooks.',
+    },
+    {
+      key: 'cron',
+      label: 'Planificateur d’envois automatiques (Cron)',
+      envVars: ['CRON_SECRET'],
+      configured: hasVar('CRON_SECRET'),
+      modeLabel: hasVar('CRON_SECRET') ? 'Connectée en réel' : 'Worker interne 60s actif',
+      description: 'Jeton d’authentification pour déclencher /api/cron/process depuis Cloud Scheduler.',
+    },
+  ];
+
+  const envTemplate = [
+    'ADMIN_EMAILS=vous@domaine.fr',
+    'ADMIN_PIN=',
+    'APP_URL=https://votre-domaine.fr',
+    'CRON_SECRET=',
+    'DATABASE_URL=',
+    'DATAFORSEO_LOGIN=',
+    'DATAFORSEO_PASSWORD=',
+    'GEMINI_API_KEY=',
+    'GOOGLE_PLACES_API_KEY=',
+    'OPENAI_API_KEY=',
+    'PERPLEXITY_API_KEY=',
+    'RESEND_API_KEY=',
+    'RESEND_FROM_EMAIL=',
+    'STRIPE_SECRET_KEY=',
+    'STRIPE_WEBHOOK_SECRET=',
+    'STRIPE_PRICE_ESSENTIEL_MONTHLY=',
+    'STRIPE_PRICE_ESSENTIEL_YEARLY=',
+    'STRIPE_PRICE_AUTOPILOTE_MONTHLY=',
+    'STRIPE_PRICE_AUTOPILOTE_YEARLY=',
+    'WHATSAPP_PHONE_NUMBER_ID=',
+    'WHATSAPP_TOKEN=',
+    'WHATSAPP_VERIFY_TOKEN=',
+  ].join('\n');
+
+  return {
+    adminEmailsConfigured,
+    items,
+    envTemplate,
+  };
+}
+
 

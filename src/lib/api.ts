@@ -1,4 +1,6 @@
 import type {
+  AdminOverviewData,
+  AdminSystemStatusData,
   AiVisibilityCheck,
   AuditSummary,
   AuthUser,
@@ -10,11 +12,14 @@ import type {
   BusinessProfile,
   BusinessReview,
   BusinessReviewStatus,
+  FounderProspect,
+  FounderProspectSearchResult,
   GooglePostDraft,
   GooglePostSource,
   GridSize,
   MessageQueueItem,
   MiniSiteConfig,
+  ProspectPipelineStatus,
   PublicMiniSiteData,
   PublicReviewPageData,
   QrNfcSource,
@@ -29,6 +34,8 @@ import type {
   RoiEventType,
   RoiSummary,
   RoiTrafficSource,
+  SubscriptionPlan,
+  SubscriptionStatus,
   Trade,
   VisibilityScan,
   WeeklyMissionTemplate,
@@ -702,5 +709,192 @@ export async function openBillingPortalApi(businessId: string): Promise<{
     body: JSON.stringify({ businessId }),
   });
 }
+
+// --- Étape 7 : Espace Fondateur Privé (/api/admin/*) ---
+
+let inMemoryAdminToken: string | null = null;
+
+export function setAdminApiToken(token: string | null): void {
+  inMemoryAdminToken = token;
+}
+
+function adminHeaders(extra?: HeadersInit): Headers {
+  const headers = new Headers(extra);
+  if (inMemoryAdminToken) {
+    headers.set('X-Admin-Token', inMemoryAdminToken);
+  }
+  return headers;
+}
+
+export interface AdminAuthStatusResponse {
+  adminEmailsConfigured: boolean;
+  adminPinEnvConfigured: boolean;
+  authorized: boolean;
+  mode: 'email_allowlist' | 'pin_preview';
+  adminEmail?: string;
+  warning: string | null;
+}
+
+export async function fetchAdminAuthStatusApi(): Promise<AdminAuthStatusResponse> {
+  return apiRequest('/api/admin/auth/status', {
+    headers: adminHeaders(),
+  });
+}
+
+export async function unlockAdminWithPinApi(pin: string): Promise<{
+  token: string;
+  authorized: boolean;
+  mode: 'pin_preview';
+  adminEmail: string;
+}> {
+  const res = await apiRequest<{
+    token: string;
+    authorized: boolean;
+    mode: 'pin_preview';
+    adminEmail: string;
+  }>('/api/admin/auth/unlock', {
+    method: 'POST',
+    body: JSON.stringify({ pin }),
+  });
+  setAdminApiToken(res.token);
+  return res;
+}
+
+export async function loginAdminAllowlistApi(payload: {
+  email: string;
+  password: string;
+}): Promise<{
+  token: string;
+  authorized: boolean;
+  mode: 'email_allowlist';
+  adminEmail: string;
+}> {
+  const res = await apiRequest<{
+    token: string;
+    authorized: boolean;
+    mode: 'email_allowlist';
+    adminEmail: string;
+  }>('/api/admin/auth/login', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  setAdminApiToken(res.token);
+  return res;
+}
+
+export async function logoutAdminApi(): Promise<void> {
+  try {
+    await apiRequest('/api/admin/auth/logout', {
+      method: 'POST',
+      headers: adminHeaders(),
+    });
+  } finally {
+    setAdminApiToken(null);
+  }
+}
+
+export async function fetchAdminOverviewApi(): Promise<AdminOverviewData> {
+  return apiRequest('/api/admin/overview', {
+    headers: adminHeaders(),
+  });
+}
+
+export async function adminPatchBusinessPlanApi(
+  businessId: string,
+  payload: {
+    plan?: SubscriptionPlan;
+    billingCycle?: BillingCycle;
+    status?: SubscriptionStatus;
+    extendTrialDays?: number;
+  }
+): Promise<{ billing: BillingStatusSummary; overview: AdminOverviewData }> {
+  return apiRequest(`/api/admin/businesses/${encodeURIComponent(businessId)}/plan`, {
+    method: 'PATCH',
+    headers: adminHeaders(),
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function searchFounderProspectsApi(payload: {
+  tradeId: string;
+  city: string;
+  noWebsiteOnly: boolean;
+  under15Reviews: boolean;
+  ratingUnder43: boolean;
+}): Promise<{
+  results: FounderProspectSearchResult[];
+  providerLabel: string;
+  isSimulated: boolean;
+}> {
+  return apiRequest('/api/admin/prospects/search', {
+    method: 'POST',
+    headers: adminHeaders(),
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function fetchFounderProspectsApi(): Promise<FounderProspect[]> {
+  const res = await apiRequest<{ prospects: FounderProspect[] }>('/api/admin/prospects', {
+    headers: adminHeaders(),
+  });
+  return res.prospects;
+}
+
+export async function addFounderProspectApi(payload: {
+  businessName: string;
+  tradeId: string;
+  tradeName: string;
+  city: string;
+  phone?: string;
+  hasWebsite: boolean;
+  websiteUrl?: string;
+  googleRating: number;
+  reviewCount: number;
+  opportunityScore: number;
+  pipelineStatus?: ProspectPipelineStatus;
+  notes?: string;
+  isSimulated?: boolean;
+}): Promise<{ prospect: FounderProspect; prospects: FounderProspect[] }> {
+  return apiRequest('/api/admin/prospects', {
+    method: 'POST',
+    headers: adminHeaders(),
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function patchFounderProspectApi(
+  prospectId: string,
+  payload: {
+    pipelineStatus?: ProspectPipelineStatus;
+    notes?: string;
+    generatePitch?: boolean;
+  }
+): Promise<{ prospect: FounderProspect; usedGemini?: boolean; prospects: FounderProspect[] }> {
+  return apiRequest(`/api/admin/prospects/${encodeURIComponent(prospectId)}`, {
+    method: 'PATCH',
+    headers: adminHeaders(),
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function fetchAdminSystemStatusApi(): Promise<AdminSystemStatusData> {
+  return apiRequest('/api/admin/system-status', {
+    headers: adminHeaders(),
+  });
+}
+
+export async function adminRunCronQueueApi(): Promise<{
+  processedCount: number;
+  sentCount: number;
+  cancelledCount: number;
+  failedCount: number;
+}> {
+  return apiRequest('/api/cron/process', {
+    method: 'POST',
+    headers: adminHeaders(),
+    body: JSON.stringify({ simulateNow: true }),
+  });
+}
+
 
 

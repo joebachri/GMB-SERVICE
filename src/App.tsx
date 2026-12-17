@@ -15,11 +15,16 @@ import {
   UserCircle2,
 } from 'lucide-react';
 import { AccountView } from './components/AccountView';
+import { AdminFounderPage } from './components/AdminFounderPage';
 import { AuthScreen } from './components/AuthScreen';
 import { HomeView } from './components/HomeView';
 import { MiniSiteView } from './components/MiniSiteView';
 import { OnboardingWizard } from './components/OnboardingWizard';
-import { FreeToolTab, PublicFreeToolsPage } from './components/PublicFreeToolsPage';
+import {
+  AuditPrefillData,
+  FreeToolTab,
+  PublicFreeToolsPage,
+} from './components/PublicFreeToolsPage';
 import { PublicLandingPage } from './components/PublicLandingPage';
 import { LegalPageSlug, PublicLegalPage } from './components/PublicLegalPage';
 import { PublicMiniSitePage } from './components/PublicMiniSitePage';
@@ -85,9 +90,10 @@ interface CachedWorkspace {
 
 type SiteRoute =
   | { kind: 'landing' }
-  | { kind: 'free-tools'; tool: FreeToolTab }
+  | { kind: 'free-tools'; tool: FreeToolTab; auditPrefill?: AuditPrefillData | null }
   | { kind: 'legal'; page: LegalPageSlug }
   | { kind: 'auth'; mode: 'login' | 'register'; plan?: 'essentiel' | 'autopilote' | null }
+  | { kind: 'admin' }
   | { kind: 'app' };
 
 function readLocalScans(): Record<string, VisibilityScan[]> {
@@ -167,6 +173,9 @@ function parseSiteRouteFromLocation(): SiteRoute {
   const path = window.location.pathname.replace(/\/+$/, '') || '/';
   const params = new URLSearchParams(window.location.search);
 
+  if (path === '/admin') {
+    return { kind: 'admin' };
+  }
   if (path === '/app') {
     return { kind: 'app' };
   }
@@ -174,7 +183,11 @@ function parseSiteRouteFromLocation(): SiteRoute {
     const toolParam = params.get('tool');
     const tool: FreeToolTab =
       toolParam === 'qr' || toolParam === 'calculator' ? toolParam : 'audit';
-    return { kind: 'free-tools', tool };
+    const name = params.get('name')?.trim() || undefined;
+    const city = params.get('city')?.trim() || undefined;
+    const trade = params.get('trade')?.trim() || undefined;
+    const auditPrefill = name || city || trade ? { name, city, trade } : null;
+    return { kind: 'free-tools', tool, auditPrefill };
   }
   if (
     path === '/mentions-legales' ||
@@ -539,11 +552,17 @@ export default function App() {
 
   const isAuthenticatedOrDemo = Boolean(currentUser || isDemoMode);
 
+  // Espace Fondateur strictement privé (/admin uniquement — jamais lié dans les menus)
+  if (siteRoute.kind === 'admin') {
+    return <AdminFounderPage onBackToPublicSite={() => navigateToLanding()} />;
+  }
+
   // Pages publiques accessibles à tout moment (/outils-gratuits, /mentions-legales, /confidentialite, /cgu)
   if (siteRoute.kind === 'free-tools') {
     return (
       <PublicFreeToolsPage
         initialTool={siteRoute.tool}
+        initialAuditPrefill={siteRoute.auditPrefill}
         isAuthenticatedOrDemo={isAuthenticatedOrDemo}
         onNavigateLanding={navigateToLanding}
         onNavigateLegal={navigateToLegal}

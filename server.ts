@@ -11,24 +11,39 @@ import { runAiVisibilityCheck } from './src/server/aiVisibilityChecker.ts';
 import { generateMiniSiteWithAi } from './src/server/geminiMiniSite.ts';
 import { analyzePostOrGenerateWeeklyWithAi } from './src/server/geminiPosts.ts';
 import {
+  generateFounderPitchScript,
+  searchFounderProspects,
+} from './src/server/founderProspects.ts';
+import {
+  activateSubscriptionPlan,
   addCustomTradeForUser,
   addReviewForBusiness,
+  adminUpdateBusinessPlan,
   buildMiniSiteJsonLd,
   buildMiniSiteLlmsTxt,
+  checkQuotaAvailability,
   createBusinessForUser,
   createGooglePostDraft,
   createManualReviewRequest,
+  createOrUpdateFounderProspect,
   createQuoteLeadBySlug,
   findBusinessBySenderPhone,
   findBusinessRecordById,
   findLeadBusinessId,
   findReviewRecord,
+  getAdminOverviewData,
+  getAdminSecurityConfig,
+  getAdminSystemStatusData,
   getAiVisibilityChecksForBusiness,
   getAutomationSettings,
+  getBillingPortalPreview,
+  getBillingStatusForBusiness,
   getBusinessesForUser,
   getBusinessForUser,
   getCustomTradesForUser,
   getDemoBusinessProfile,
+  getFounderProspectById,
+  getFounderProspects,
   getGooglePostsForBusiness,
   getMessageQueueForBusiness,
   getMissionsForBusiness,
@@ -40,18 +55,18 @@ import {
   getRoiSummaryForBusiness,
   getVisibilityScansForBusiness,
   importCsvCustomersForBusiness,
-  isDemoBusinessId,
-  loginUser,
-  activateSubscriptionPlan,
-  checkQuotaAvailability,
-  getBillingPortalPreview,
-  getBillingStatusForBusiness,
   incrementUsageCounter,
+  isDemoBusinessId,
+  isEmailInAdminAllowlist,
+  issueAdminSessionToken,
+  loginUser,
+  patchFounderProspect,
   processDailyCsvBatchForBusiness,
   publishReviewReplyOrStatus,
   recordPublicReviewEventBySlug,
   recordRoiEventBySlug,
   registerUser,
+  revokeAdminSessionToken,
   revokeSessionToken,
   saveAiVisibilityCheck,
   saveReviewAiDraft,
@@ -65,6 +80,7 @@ import {
   updateQuoteLeadStatus,
   updateReviewCustomerStatus,
   updateSubscriptionFromStripeWebhook,
+  verifyAdminSessionToken,
   verifySessionToken,
 } from './src/server/store.ts';
 import { generateReviewReplyDraft } from './src/server/geminiReplies.ts';
@@ -78,6 +94,7 @@ import type {
   GooglePostSource,
   GooglePostStatus,
   GridSize,
+  ProspectPipelineStatus,
   QrNfcSource,
   QuoteLeadStatus,
   RadiusKm,
@@ -86,6 +103,7 @@ import type {
   RoiEventType,
   RoiTrafficSource,
   SubscriptionPlan,
+  SubscriptionStatus,
   ZoneType,
 } from './src/types.ts';
 
@@ -196,6 +214,105 @@ function isValidTeamPhotoData(value: unknown): value is string {
   if (typeof value !== 'string') return false;
   if (value === '') return true;
   return /^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/.test(value) && value.length <= 2_500_000;
+}
+
+function extractAdminToken(req: Request): string | null {
+  const headerToken = req.headers['x-admin-token'];
+  if (typeof headerToken === 'string' && headerToken.trim()) {
+    return headerToken.trim();
+  }
+  const authHeader = req.headers.authorization;
+  if (authHeader && authHeader.startsWith('Bearer adm_')) {
+    return authHeader.slice('Bearer '.length).trim();
+  }
+  return null;
+}
+
+async function verifyFirebaseIdTokenEmail(idToken: string): Promise<string | null> {
+  const apiKey = (
+    process.env['FIREBASE_WEB_API_KEY'] ||
+    process.env['VITE_FIREBASE_API_KEY'] ||
+    ''
+  ).trim();
+  if (!apiKey || !idToken.trim()) return null;
+  try {
+    const resp = await fetch(
+      `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(apiKey)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ idToken: idToken.trim() }),
+      }
+    );
+    if (!resp.ok) return null;
+    const json = (await resp.json()) as { users?: Array<{ email?: string; emailVerified?: boolean }> };
+    const email = json.users?.[0]?.email?.trim().toLowerCase();
+    return email || null;
+  } catch {
+    return null;
+  }
+}
+
+async function resolveAdminSession(
+  req: Request
+): Promise<{ email: string; mode: 'email_allowlist' | 'pin_preview' } | null> {
+  const adminToken = extractAdminToken(req);
+  if (adminToken) {
+    const verified = verifyAdminSessionToken(adminToken);
+    if (verified) {
+      return { email: verified.email, mode: verified.mode };
+    }
+  }
+
+  const { adminEmailsConfigured } = getAdminSecurityConfig();
+  if (adminEmailsConfigured) {
+    const fbToken = req.headers['x-firebase-token'];
+    if (typeof fbToken === 'string' && fbToken.trim()) {
+      const fbEmail = await verifyFirebaseIdTokenEmail(fbToken);
+      if (fbEmail && isEmailInAdminAllowlist(fbEmail)) {
+        return { email: fbEmail, mode: 'email_allowlist' };
+      }
+    }
+
+    const userToken = extractSessionToken(req);
+    if (userToken) {
+      const user = verifySessionToken(userToken);
+      if (user && isEmailInAdminAllowlist(user.email)) {
+        return { email: user.email, mode: 'email_allowlist' };
+      }
+    }
+  }
+
+  return null;
+}
+
+function requireAdmin(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
+  void (async () => {
+    const session = await resolveAdminSession(req);
+    if (!session) {
+      res.status(401).json({ error: 'Accès administrateur requis.' });
+      return;
+    }
+
+    // Protection CSRF si session utilisateur via cookie
+    const usedCookie = Boolean(parseCookieValue(req.headers.cookie, SESSION_COOKIE)) && !extractAdminToken(req);
+    if (usedCookie && ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) {
+      const requestedWith = req.headers['x-requested-with'];
+      const origin = req.headers.origin;
+      const expectedHost = req.headers['x-forwarded-host'] || req.headers.host;
+      const originMatchesHost =
+        typeof origin === 'string' &&
+        typeof expectedHost === 'string' &&
+        origin.endsWith(`://${expectedHost}`);
+
+      if (requestedWith !== 'BusinessProLocal' && !originMatchesHost) {
+        res.status(403).json({ error: 'Requête non autorisée.' });
+        return;
+      }
+    }
+
+    next();
+  })();
 }
 
 function resolveBusinessAccess(
@@ -987,7 +1104,14 @@ async function createServer() {
         : '');
 
     if (cronSecret && providedSecret === cronSecret) {
-      const result = await processMessageQueue({ simulateNow: false });
+      const result = await processMessageQueue({ simulateNow: Boolean(simulateNow) });
+      res.json(result);
+      return;
+    }
+
+    const adminSession = await resolveAdminSession(req);
+    if (adminSession) {
+      const result = await processMessageQueue({ simulateNow: Boolean(simulateNow) });
       res.json(result);
       return;
     }
@@ -1680,6 +1804,221 @@ async function createServer() {
     }
 
     res.json({ received: true });
+  });
+
+  // --- Étape 7 : Espace Fondateur Privé (/api/admin/*) ---
+
+  app.get('/api/admin/auth/status', async (req, res) => {
+    const cfg = getAdminSecurityConfig();
+    const session = await resolveAdminSession(req);
+    res.json({
+      adminEmailsConfigured: cfg.adminEmailsConfigured,
+      adminPinEnvConfigured: cfg.adminPinEnvConfigured,
+      authorized: Boolean(session),
+      mode: cfg.adminEmailsConfigured ? 'email_allowlist' : 'pin_preview',
+      adminEmail: session?.email,
+      warning: cfg.adminEmailsConfigured
+        ? null
+        : 'ATTENTION : ADMIN_EMAILS n’est pas encore défini. Définissez ADMIN_EMAILS sur votre serveur avant la mise en production.',
+    });
+  });
+
+  app.post('/api/admin/auth/unlock', (req, res) => {
+    const cfg = getAdminSecurityConfig();
+    if (cfg.adminEmailsConfigured) {
+      res.status(403).json({
+        error: 'Le mode PIN est désactivé car ADMIN_EMAILS est configuré. Connectez-vous avec votre e-mail autorisé.',
+      });
+      return;
+    }
+
+    const pin = typeof req.body?.pin === 'string' ? req.body.pin.trim() : '';
+    const expectedPin = cfg.effectivePreviewPin || '';
+    const pinBuf = Buffer.from(pin, 'utf8');
+    const expectedBuf = Buffer.from(expectedPin, 'utf8');
+
+    if (
+      !pin ||
+      pinBuf.length !== expectedBuf.length ||
+      !crypto.timingSafeEqual(pinBuf, expectedBuf)
+    ) {
+      res.status(401).json({ error: 'Code PIN administrateur incorrect.' });
+      return;
+    }
+
+    const token = issueAdminSessionToken('fondateur@apercu-local', 'pin_preview');
+    res.json({
+      token,
+      authorized: true,
+      mode: 'pin_preview',
+      adminEmail: 'fondateur@apercu-local',
+    });
+  });
+
+  app.post('/api/admin/auth/login', async (req, res) => {
+    const { email, password, firebaseIdToken } = req.body ?? {};
+
+    if (typeof firebaseIdToken === 'string' && firebaseIdToken.trim()) {
+      const fbEmail = await verifyFirebaseIdTokenEmail(firebaseIdToken);
+      if (!fbEmail) {
+        res.status(401).json({ error: 'Jeton Firebase invalide ou expiré.' });
+        return;
+      }
+      if (!isEmailInAdminAllowlist(fbEmail)) {
+        res.status(403).json({ error: 'Cet e-mail ne figure pas dans ADMIN_EMAILS.' });
+        return;
+      }
+      const token = issueAdminSessionToken(fbEmail, 'email_allowlist');
+      res.json({ token, authorized: true, mode: 'email_allowlist', adminEmail: fbEmail });
+      return;
+    }
+
+    if (typeof email !== 'string' || typeof password !== 'string') {
+      res.status(400).json({ error: 'E-mail et mot de passe requis.' });
+      return;
+    }
+
+    try {
+      const { user } = loginUser(email, password);
+      if (!isEmailInAdminAllowlist(user.email)) {
+        res.status(403).json({ error: 'Cet e-mail ne figure pas dans ADMIN_EMAILS.' });
+        return;
+      }
+      const token = issueAdminSessionToken(user.email, 'email_allowlist');
+      res.json({
+        token,
+        authorized: true,
+        mode: 'email_allowlist',
+        adminEmail: user.email,
+      });
+    } catch {
+      res.status(401).json({ error: 'Identifiants administrateur invalides.' });
+    }
+  });
+
+  app.post('/api/admin/auth/logout', (req, res) => {
+    const token = extractAdminToken(req);
+    if (token) revokeAdminSessionToken(token);
+    res.json({ ok: true });
+  });
+
+  app.get('/api/admin/overview', requireAdmin, (_req, res) => {
+    res.json(getAdminOverviewData());
+  });
+
+  app.patch('/api/admin/businesses/:id/plan', requireAdmin, (req, res) => {
+    const businessId = String(req.params.id);
+    const { plan, billingCycle, status, extendTrialDays } = req.body ?? {};
+    const validPlans: SubscriptionPlan[] = ['trial', 'essentiel', 'autopilote'];
+    const validStatuses: SubscriptionStatus[] = ['trialing', 'active', 'past_due', 'canceled'];
+
+    const billing = adminUpdateBusinessPlan(businessId, {
+      ...(validPlans.includes(plan) ? { plan } : {}),
+      ...(billingCycle === 'monthly' || billingCycle === 'yearly' ? { billingCycle } : {}),
+      ...(validStatuses.includes(status) ? { status } : {}),
+      ...(typeof extendTrialDays === 'number' && extendTrialDays > 0
+        ? { extendTrialDays: Math.min(365, Math.round(extendTrialDays)) }
+        : {}),
+    });
+
+    if (!billing) {
+      res.status(404).json({ error: 'Entreprise introuvable.' });
+      return;
+    }
+
+    res.json({
+      billing,
+      overview: getAdminOverviewData(),
+    });
+  });
+
+  app.post('/api/admin/prospects/search', requireAdmin, async (req, res) => {
+    const { tradeId, city, noWebsiteOnly, under15Reviews, ratingUnder43 } = req.body ?? {};
+    if (typeof city !== 'string' || city.trim().length < 2) {
+      res.status(400).json({ error: 'Indiquez une ville pour lancer le scanner.' });
+      return;
+    }
+    const result = await searchFounderProspects({
+      tradeId: typeof tradeId === 'string' ? tradeId : 'menuisier',
+      city,
+      noWebsiteOnly: Boolean(noWebsiteOnly),
+      under15Reviews: Boolean(under15Reviews),
+      ratingUnder43: Boolean(ratingUnder43),
+    });
+    res.json(result);
+  });
+
+  app.get('/api/admin/prospects', requireAdmin, (_req, res) => {
+    res.json({ prospects: getFounderProspects() });
+  });
+
+  app.post('/api/admin/prospects', requireAdmin, (req, res) => {
+    const body = req.body ?? {};
+    if (typeof body.businessName !== 'string' || body.businessName.trim().length < 2) {
+      res.status(400).json({ error: 'Nom de l’entreprise requis.' });
+      return;
+    }
+    if (typeof body.city !== 'string' || body.city.trim().length < 2) {
+      res.status(400).json({ error: 'Ville requise.' });
+      return;
+    }
+    const trade = getTradeById(typeof body.tradeId === 'string' ? body.tradeId : 'menuisier');
+    const prospect = createOrUpdateFounderProspect({
+      businessName: body.businessName,
+      tradeId: trade.id,
+      tradeName: typeof body.tradeName === 'string' && body.tradeName.trim() ? body.tradeName : trade.name,
+      city: body.city,
+      phone: typeof body.phone === 'string' ? body.phone : undefined,
+      hasWebsite: Boolean(body.hasWebsite),
+      websiteUrl: typeof body.websiteUrl === 'string' ? body.websiteUrl : undefined,
+      googleRating: typeof body.googleRating === 'number' ? body.googleRating : 4.1,
+      reviewCount: typeof body.reviewCount === 'number' ? body.reviewCount : 0,
+      opportunityScore: typeof body.opportunityScore === 'number' ? body.opportunityScore : 60,
+      pipelineStatus: body.pipelineStatus,
+      notes: typeof body.notes === 'string' ? body.notes : undefined,
+      isSimulated: Boolean(body.isSimulated),
+    });
+
+    res.status(201).json({
+      prospect,
+      prospects: getFounderProspects(),
+    });
+  });
+
+  app.patch('/api/admin/prospects/:id', requireAdmin, async (req, res) => {
+    const id = String(req.params.id);
+    const existing = getFounderProspectById(id);
+    if (!existing) {
+      res.status(404).json({ error: 'Prospect introuvable.' });
+      return;
+    }
+
+    const { pipelineStatus, notes, generatePitch } = req.body ?? {};
+    let aiPitchScript: string | undefined;
+    let usedGemini = false;
+
+    if (generatePitch === true) {
+      const pitch = await generateFounderPitchScript(existing);
+      aiPitchScript = pitch.script;
+      usedGemini = pitch.usedGemini;
+    }
+
+    const validStatuses: ProspectPipelineStatus[] = ['to_contact', 'contacted', 'demo_sent', 'signed'];
+    const updated = patchFounderProspect(id, {
+      ...(validStatuses.includes(pipelineStatus) ? { pipelineStatus } : {}),
+      ...(typeof notes === 'string' ? { notes } : {}),
+      ...(aiPitchScript ? { aiPitchScript } : {}),
+    });
+
+    res.json({
+      prospect: updated,
+      usedGemini,
+      prospects: getFounderProspects(),
+    });
+  });
+
+  app.get('/api/admin/system-status', requireAdmin, (_req, res) => {
+    res.json(getAdminSystemStatusData());
   });
 
   const isProduction = process.env.NODE_ENV === 'production';
