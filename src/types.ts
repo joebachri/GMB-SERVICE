@@ -88,8 +88,95 @@ export interface VisibilityScan {
   createdAt: string;
 }
 
+export type ReviewsSubTab = 'send' | 'qr' | 'csv' | 'replies';
+
+export type ReviewCustomerSource = 'manual' | 'csv';
+export type ReviewCustomerStatus =
+  | 'queued'
+  | 'sent'
+  | 'reminded'
+  | 'reviewed'
+  | 'blocked_cooldown';
+
+export interface ReviewCustomer {
+  id: string;
+  businessId: string;
+  firstName: string;
+  phone?: string;
+  email?: string;
+  source: ReviewCustomerSource;
+  status: ReviewCustomerStatus;
+  reminderCount: number;
+  lastSentAt?: string;
+  reviewedAt?: string;
+  createdAt: string;
+}
+
+export type ReviewChannel = 'whatsapp' | 'email' | 'sms';
+
+export interface ReviewRequestRecord {
+  id: string;
+  businessId: string;
+  customerId: string;
+  firstName: string;
+  phone?: string;
+  email?: string;
+  channel: ReviewChannel;
+  messageText: string;
+  hasCustomImage: boolean;
+  status: string;
+  createdAt: string;
+}
+
+export type BusinessReviewStatus = 'pending' | 'replied' | 'deleted_by_google';
+
+export interface BusinessReview {
+  id: string;
+  businessId: string;
+  authorName: string;
+  rating: number;
+  comment: string;
+  publishedAt: string;
+  aiReplyDraft?: string;
+  finalReply?: string;
+  status: BusinessReviewStatus;
+  createdAt: string;
+}
+
+export type QrNfcSource = 'qr' | 'nfc' | 'direct';
+
+export interface QrNfcEvent {
+  id: string;
+  businessId: string;
+  source: QrNfcSource;
+  createdAt: string;
+}
+
+export interface QrNfcStats {
+  total: number;
+  qr: number;
+  nfc: number;
+  direct: number;
+  recentEvents: QrNfcEvent[];
+}
+
+export interface PublicReviewPageData {
+  businessId: string;
+  slug: string;
+  nomEntreprise: string;
+  tradeName: string;
+  ville: string;
+  noteGoogle: number;
+  nombreAvis: number;
+  googleReviewUrl?: string;
+  whatsappNumber?: string;
+  telephone?: string;
+  teamPhotoData?: string;
+}
+
 export interface BusinessProfile {
   id: string;
+  slug?: string;
   labelCourt: string;
   nomEntreprise: string;
   metierId: string;
@@ -99,6 +186,9 @@ export interface BusinessProfile {
   adresse?: string;
   websiteUrl?: string;
   hasNoWebsite?: boolean;
+  googleReviewUrl?: string;
+  teamPhotoData?: string;
+  cooldownDays?: number;
   noteGoogle: number;
   nombreAvis: number;
   clicsMois: number;

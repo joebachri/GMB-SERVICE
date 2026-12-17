@@ -10,8 +10,7 @@ import {
   Users,
 } from 'lucide-react';
 import { getTradeById, getTradeTemplates, getZoneLabel } from '../data/trades';
-import { AppTab, BusinessProfile, DemoProfileId, Trade, VisibilityScan } from '../types';
-import { ReviewModalType } from './ReviewActionModals';
+import { AppTab, BusinessProfile, DemoProfileId, ReviewsSubTab, Trade, VisibilityScan } from '../types';
 
 interface HomeViewProps {
   profile: BusinessProfile;
@@ -22,7 +21,7 @@ interface HomeViewProps {
   onSwitchDemo: (id: DemoProfileId) => void;
   onExitDemoToAuth: () => void;
   onToggleMission: (missionId: string) => void;
-  onOpenReviewModal: (modal: ReviewModalType) => void;
+  onNavigateReviewsSubTab: (subTab: ReviewsSubTab) => void;
   onNavigate: (tab: AppTab) => void;
 }
 
@@ -35,7 +34,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
   onSwitchDemo,
   onExitDemoToAuth,
   onToggleMission,
-  onOpenReviewModal,
+  onNavigateReviewsSubTab,
   onNavigate,
 }) => {
   const trade = getTradeById(profile.metierId, customTrades);
@@ -97,14 +96,14 @@ export const HomeView: React.FC<HomeViewProps> = ({
             Obtenir des avis maintenant
           </h2>
           <p className="text-sm text-slate-500">
-            Action rapide en 20 secondes après une intervention ou un rendez-vous
+            Action rapide en 10 secondes après une intervention ou un rendez-vous
           </p>
         </div>
 
         <div className="mt-5 grid grid-cols-1 gap-3 md:grid-cols-3">
           <button
             type="button"
-            onClick={() => onOpenReviewModal('send')}
+            onClick={() => onNavigateReviewsSubTab('send')}
             className="flex min-h-[64px] items-center justify-between gap-3 rounded-xl bg-[#1D4ED8] px-5 py-4 text-left text-white transition-colors hover:bg-blue-800 active:scale-[0.99]"
           >
             <div className="flex items-center gap-3.5">
@@ -116,7 +115,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                   Envoyer une demande d'avis
                 </span>
                 <span className="mt-0.5 block text-xs text-blue-100">
-                  Par SMS ou WhatsApp
+                  Par WhatsApp, SMS ou photo
                 </span>
               </div>
             </div>
@@ -125,7 +124,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
 
           <button
             type="button"
-            onClick={() => onOpenReviewModal('qr')}
+            onClick={() => onNavigateReviewsSubTab('qr')}
             className="flex min-h-[64px] items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-5 py-4 text-left text-slate-900 transition-colors hover:border-slate-300 hover:bg-slate-50 active:scale-[0.99]"
           >
             <div className="flex items-center gap-3.5">
@@ -137,7 +136,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                   Mon Affiche QR / Lien NFC
                 </span>
                 <span className="mt-0.5 block text-xs text-slate-500">
-                  À scanner sur place
+                  Affiche PDF & carte sans contact
                 </span>
               </div>
             </div>
@@ -146,7 +145,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
 
           <button
             type="button"
-            onClick={() => onOpenReviewModal('import')}
+            onClick={() => onNavigateReviewsSubTab('csv')}
             className="flex min-h-[64px] items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-5 py-4 text-left text-slate-900 transition-colors hover:border-slate-300 hover:bg-slate-50 active:scale-[0.99]"
           >
             <div className="flex items-center gap-3.5">
@@ -158,7 +157,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                   Importer d'anciens clients
                 </span>
                 <span className="mt-0.5 block text-xs text-slate-500">
-                  Relance groupée simple
+                  Envoi progressif sécurisé
                 </span>
               </div>
             </div>

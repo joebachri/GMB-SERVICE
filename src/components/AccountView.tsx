@@ -1,6 +1,7 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   Building2,
+  Camera,
   Check,
   Download,
   LogOut,
@@ -8,7 +9,9 @@ import {
   Search,
   Share,
   Smartphone,
+  Star,
   Store,
+  Trash2,
   Truck,
   UserPlus,
   X,
@@ -20,6 +23,7 @@ import {
   TRADES,
 } from '../data/trades';
 import { usePWAInstall } from '../hooks/usePWAInstall';
+import { resizePhotoFileToDataUrl } from '../lib/reviewImageCanvas';
 import { AuthUser, BusinessProfile, Trade, ZoneType } from '../types';
 
 interface AccountViewProps {
@@ -64,6 +68,7 @@ export const AccountView: React.FC<AccountViewProps> = ({
   const [customCategory, setCustomCategory] = useState<string>(TRADE_CATEGORIES[0]);
   const [customZoneType, setCustomZoneType] = useState<ZoneType>('service_area');
   const [customAddedName, setCustomAddedName] = useState<string | null>(null);
+  const photoInputRef = useRef<HTMLInputElement | null>(null);
 
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
 
@@ -89,9 +94,20 @@ export const AccountView: React.FC<AccountViewProps> = ({
 
   const handleFieldChange = (
     field: keyof BusinessProfile,
-    value: string | boolean
+    value: string | boolean | number | undefined
   ) => {
     onUpdateProfile({ [field]: value });
+  };
+
+  const handleUploadTeamPhoto = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const resized = await resizePhotoFileToDataUrl(file, 960);
+      handleFieldChange('teamPhotoData', resized);
+    } finally {
+      if (photoInputRef.current) photoInputRef.current.value = '';
+    }
   };
 
   const handleSaveFeedback = (e: React.FormEvent) => {
@@ -263,6 +279,97 @@ export const AccountView: React.FC<AccountViewProps> = ({
                 />
               </div>
             )}
+          </div>
+
+          <div className="rounded-xl border border-slate-200 bg-[#F8FAFC] p-4 space-y-4">
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-12">
+              <div className="sm:col-span-8">
+                <label
+                  htmlFor="google-review-url"
+                  className="mb-1.5 flex items-center gap-1.5 text-sm font-semibold text-slate-800"
+                >
+                  <Star className="h-4 w-4 fill-amber-400 text-amber-400" />
+                  Lien direct d’avis Google
+                </label>
+                <input
+                  id="google-review-url"
+                  type="url"
+                  value={profile.googleReviewUrl || ''}
+                  onChange={(e) => handleFieldChange('googleReviewUrl', e.target.value)}
+                  placeholder="https://g.page/r/..."
+                  className="min-h-[46px] w-full rounded-xl border border-slate-300 bg-white px-3.5 text-sm text-slate-900 focus:border-[#1D4ED8] focus:outline-none"
+                />
+                <p className="mt-1 text-xs text-slate-500">
+                  Dans votre fiche Google : cliquez sur « Demander des avis » puis collez le lien court ici.
+                </p>
+              </div>
+
+              <div className="sm:col-span-4">
+                <label
+                  htmlFor="cooldown-days"
+                  className="mb-1.5 block text-sm font-semibold text-slate-800"
+                >
+                  Délai anti-répétition (jours)
+                </label>
+                <input
+                  id="cooldown-days"
+                  type="number"
+                  min={7}
+                  max={180}
+                  value={profile.cooldownDays ?? 45}
+                  onChange={(e) =>
+                    handleFieldChange(
+                      'cooldownDays',
+                      Math.max(7, Math.min(180, Number(e.target.value) || 45))
+                    )
+                  }
+                  className="font-mono-nums min-h-[46px] w-full rounded-xl border border-slate-300 bg-white px-3.5 text-sm font-bold text-slate-900 focus:border-[#1D4ED8] focus:outline-none"
+                />
+              </div>
+            </div>
+
+            <div className="border-t border-slate-200 pt-3">
+              <p className="text-sm font-semibold text-slate-800">
+                Photo par défaut pour vos demandes d’avis
+              </p>
+              <p className="mt-0.5 text-xs text-slate-500">
+                Affichée sur vos cartes personnalisées WhatsApp et votre page QR / NFC.
+              </p>
+              <input
+                ref={photoInputRef}
+                type="file"
+                accept="image/png,image/jpeg,image/webp"
+                onChange={handleUploadTeamPhoto}
+                className="hidden"
+              />
+              <div className="mt-3 flex flex-wrap items-center gap-3">
+                {profile.teamPhotoData && (
+                  <img
+                    src={profile.teamPhotoData}
+                    alt="Photo d'équipe"
+                    className="h-14 w-20 rounded-xl border border-slate-200 object-cover"
+                  />
+                )}
+                <button
+                  type="button"
+                  onClick={() => photoInputRef.current?.click()}
+                  className="inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 text-xs font-semibold text-slate-800 hover:bg-slate-50"
+                >
+                  <Camera className="h-4 w-4 text-[#1D4ED8]" />
+                  {profile.teamPhotoData ? 'Changer la photo' : 'Ajouter une photo'}
+                </button>
+                {profile.teamPhotoData && (
+                  <button
+                    type="button"
+                    onClick={() => handleFieldChange('teamPhotoData', undefined)}
+                    className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl px-3 text-xs font-semibold text-slate-500 hover:bg-slate-200/60 hover:text-slate-800"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    Retirer
+                  </button>
+                )}
+              </div>
+            </div>
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-3">

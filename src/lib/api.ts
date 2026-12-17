@@ -2,8 +2,17 @@ import type {
   AuditSummary,
   AuthUser,
   BusinessProfile,
+  BusinessReview,
+  BusinessReviewStatus,
   GridSize,
+  PublicReviewPageData,
+  QrNfcSource,
+  QrNfcStats,
   RadiusKm,
+  ReviewChannel,
+  ReviewCustomer,
+  ReviewCustomerStatus,
+  ReviewRequestRecord,
   Trade,
   VisibilityScan,
   WeeklyMissionTemplate,
@@ -118,6 +127,24 @@ export async function patchBusiness(
   return res.business;
 }
 
+export async function syncDemoBusinessSettings(
+  businessId: string,
+  updates: Partial<BusinessProfile>
+): Promise<BusinessProfile | null> {
+  try {
+    const res = await apiRequest<{ business: BusinessProfile }>(
+      `/api/reviews/demo-settings/${encodeURIComponent(businessId)}`,
+      {
+        method: 'POST',
+        body: JSON.stringify(updates),
+      }
+    );
+    return res.business;
+  } catch {
+    return null;
+  }
+}
+
 export async function fetchCustomTrades(): Promise<Trade[]> {
   const res = await apiRequest<{ trades: Trade[] }>('/api/trades/custom');
   return res.trades;
@@ -206,5 +233,182 @@ export async function runVisibilityScanApi(payload: {
     method: 'POST',
     body: JSON.stringify(payload),
   });
+}
+
+// --- Étape 3 : Avis, Demandes, CSV, QR/NFC & Page Publique ---
+
+export async function fetchReviewCustomersWorkspace(businessId: string): Promise<{
+  customers: ReviewCustomer[];
+  requests: ReviewRequestRecord[];
+  qrNfcStats: QrNfcStats;
+  cooldownDays: number;
+  slug: string;
+}> {
+  return apiRequest(`/api/reviews/customers/${encodeURIComponent(businessId)}`);
+}
+
+export async function sendManualReviewRequestApi(
+  businessId: string,
+  payload: {
+    firstName: string;
+    phone?: string;
+    email?: string;
+    channel: ReviewChannel;
+    messageText: string;
+    hasCustomImage: boolean;
+  }
+): Promise<{
+  blocked: boolean;
+  error?: string;
+  daysRemaining?: number;
+  cooldownDays?: number;
+  customer: ReviewCustomer;
+  request?: ReviewRequestRecord;
+  customers: ReviewCustomer[];
+  requests: ReviewRequestRecord[];
+}> {
+  const headers = new Headers();
+  headers.set('X-Requested-With', 'BusinessProLocal');
+  headers.set('Content-Type', 'application/json');
+  if (inMemoryToken) {
+    headers.set('Authorization', `Bearer ${inMemoryToken}`);
+  }
+
+  const res = await fetch(`/api/reviews/customers/${encodeURIComponent(businessId)}`, {
+    method: 'POST',
+    headers,
+    credentials: 'include',
+    body: JSON.stringify(payload),
+  });
+
+  const data = (await res.json().catch(() => ({}))) as {
+    blocked?: boolean;
+    error?: string;
+    daysRemaining?: number;
+    cooldownDays?: number;
+    customer: ReviewCustomer;
+    request?: ReviewRequestRecord;
+    customers: ReviewCustomer[];
+    requests: ReviewRequestRecord[];
+  };
+
+  if (res.status === 409 && data.blocked) {
+    return {
+      blocked: true,
+      error: data.error,
+      daysRemaining: data.daysRemaining,
+      cooldownDays: data.cooldownDays,
+      customer: data.customer,
+      customers: data.customers,
+      requests: data.requests,
+    };
+  }
+
+  if (!res.ok) {
+    throw new Error(data.error || 'Impossible d’enregistrer la demande.');
+  }
+
+  return {
+    blocked: false,
+    customer: data.customer,
+    request: data.request,
+    customers: data.customers,
+    requests: data.requests,
+  };
+}
+
+export async function updateReviewCustomerStatusApi(
+  businessId: string,
+  customerId: string,
+  status: ReviewCustomerStatus
+): Promise<ReviewCustomer[]> {
+  const res = await apiRequest<{ customers: ReviewCustomer[] }>(
+    `/api/reviews/customers/${encodeURIComponent(businessId)}/${encodeURIComponent(customerId)}`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify({ status }),
+    }
+  );
+  return res.customers;
+}
+
+export async function importCsvCustomersApi(
+  businessId: string,
+  contacts: Array<{ firstName: string; phone?: string; email?: string }>
+): Promise<{
+  addedCount: number;
+  protectedCount: number;
+  customers: ReviewCustomer[];
+}> {
+  return apiRequest(`/api/reviews/import-csv/${encodeURIComponent(businessId)}`, {
+    method: 'POST',
+    body: JSON.stringify({ contacts }),
+  });
+}
+
+export async function processDailyCsvBatchApi(
+  businessId: string,
+  dailyLimit: 5 | 10 | 20
+): Promise<{
+  processedCustomers: ReviewCustomer[];
+  customers: ReviewCustomer[];
+  requests: ReviewRequestRecord[];
+}> {
+  return apiRequest(`/api/reviews/process-batch/${encodeURIComponent(businessId)}`, {
+    method: 'POST',
+    body: JSON.stringify({ dailyLimit }),
+  });
+}
+
+export async function fetchReviewsListApi(businessId: string): Promise<BusinessReview[]> {
+  const res = await apiRequest<{ reviews: BusinessReview[] }>(
+    `/api/reviews/list/${encodeURIComponent(businessId)}`
+  );
+  return res.reviews;
+}
+
+export async function generateAiReviewReplyApi(reviewId: string): Promise<{
+  reply: string;
+  usedGemini: boolean;
+  review: BusinessReview | null;
+}> {
+  return apiRequest(`/api/reviews/${encodeURIComponent(reviewId)}/generate-reply`, {
+    method: 'POST',
+  });
+}
+
+export async function publishReviewReplyApi(
+  reviewId: string,
+  payload: { finalReply?: string; status?: BusinessReviewStatus }
+): Promise<{ review: BusinessReview; reviews: BusinessReview[] }> {
+  return apiRequest(`/api/reviews/${encodeURIComponent(reviewId)}/publish-reply`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function fetchPublicReviewPageApi(slug: string): Promise<PublicReviewPageData> {
+  const res = await apiRequest<{ page: PublicReviewPageData }>(
+    `/api/public/review-page/${encodeURIComponent(slug)}`
+  );
+  return res.page;
+}
+
+export async function recordPublicReviewEventApi(
+  slug: string,
+  source: QrNfcSource
+): Promise<QrNfcStats | null> {
+  try {
+    const res = await apiRequest<{ stats: QrNfcStats }>(
+      `/api/public/review-event/${encodeURIComponent(slug)}`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ source }),
+      }
+    );
+    return res.stats;
+  } catch {
+    return null;
+  }
 }
 

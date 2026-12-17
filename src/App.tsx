@@ -18,10 +18,7 @@ import { AuthScreen } from './components/AuthScreen';
 import { HomeView } from './components/HomeView';
 import { MiniSiteView } from './components/MiniSiteView';
 import { OnboardingWizard } from './components/OnboardingWizard';
-import {
-  ReviewActionModals,
-  ReviewModalType,
-} from './components/ReviewActionModals';
+import { PublicReviewPage } from './components/PublicReviewPage';
 import { ReviewsView } from './components/ReviewsView';
 import { VisibilityView } from './components/VisibilityView';
 import { DEMO_PROFILES } from './data/demoProfiles';
@@ -34,13 +31,17 @@ import {
   logoutAccount,
   patchBusiness,
   patchMissionStatus,
+  syncDemoBusinessSettings,
 } from './lib/api';
 import { analyzeBusinessHealth } from './lib/antiSuspension';
+import { slugifyBusinessName } from './lib/urlSafety';
 import {
   AppTab,
   AuthUser,
   BusinessProfile,
   DemoProfileId,
+  QrNfcSource,
+  ReviewsSubTab,
   Trade,
   VisibilityScan,
   ZoneType,
@@ -107,12 +108,31 @@ function writeLocalWorkspace(workspace: CachedWorkspace): void {
   }
 }
 
+function parsePublicRouteFromLocation(): { slug: string; source: QrNfcSource } | null {
+  if (typeof window === 'undefined') return null;
+  const match = window.location.pathname.match(/^\/r\/([^/]+)\/?$/);
+  if (!match) return null;
+  const params = new URLSearchParams(window.location.search);
+  const srcParam = params.get('src');
+  const source: QrNfcSource =
+    srcParam === 'qr' || srcParam === 'nfc' ? srcParam : 'direct';
+  return {
+    slug: decodeURIComponent(match[1]),
+    source,
+  };
+}
+
 export default function App() {
+  const [publicRoute, setPublicRoute] = useState<{
+    slug: string;
+    source: QrNfcSource;
+  } | null>(() => parsePublicRouteFromLocation());
   const [isBooting, setIsBooting] = useState(true);
   const [currentUser, setCurrentUser] = useState<AuthUser | null>(null);
   const [isDemoMode, setIsDemoMode] = useState(false);
 
   const [activeTab, setActiveTab] = useState<AppTab>('accueil');
+  const [reviewsSubTab, setReviewsSubTab] = useState<ReviewsSubTab>('send');
   const [activeDemoId, setActiveDemoId] = useState<DemoProfileId>('atlas-menuiserie');
   const [demoProfiles, setDemoProfiles] =
     useState<Record<DemoProfileId, BusinessProfile>>(DEMO_PROFILES);
@@ -122,7 +142,14 @@ export default function App() {
   const [scansByBusiness, setScansByBusiness] = useState<Record<string, VisibilityScan[]>>(
     () => readLocalScans()
   );
-  const [reviewModal, setReviewModal] = useState<ReviewModalType>(null);
+
+  useEffect(() => {
+    const onPopState = () => {
+      setPublicRoute(parsePublicRouteFromLocation());
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
 
   const loadAuthenticatedWorkspace = async (user: AuthUser) => {
     setCurrentUser(user);
@@ -213,6 +240,56 @@ export default function App() {
     setActiveTab('accueil');
   };
 
+  const handleOpenPublicPreview = (slug: string) => {
+    const targetPath = `/r/${encodeURIComponent(slug)}?src=direct`;
+    try {
+      window.history.pushState({}, '', targetPath);
+    } catch {
+      // Ignorer
+    }
+    setPublicRoute({ slug, source: 'direct' });
+  };
+
+  const handleClosePublicRoute = () => {
+    try {
+      window.history.pushState({}, '', '/');
+    } catch {
+      // Ignorer
+    }
+    setPublicRoute(null);
+  };
+
+  // Route publique /r/:slug accessible sans connexion
+  if (publicRoute) {
+    const matchingLocalBusiness =
+      userBusiness &&
+      (userBusiness.slug || slugifyBusinessName(userBusiness.nomEntreprise)).toLowerCase() ===
+        publicRoute.slug.toLowerCase()
+        ? {
+            businessId: userBusiness.id,
+            slug: publicRoute.slug,
+            nomEntreprise: userBusiness.nomEntreprise,
+            tradeName: getTradeById(userBusiness.metierId, customTrades).name,
+            ville: userBusiness.ville,
+            noteGoogle: userBusiness.noteGoogle,
+            nombreAvis: userBusiness.nombreAvis,
+            googleReviewUrl: userBusiness.googleReviewUrl,
+            whatsappNumber: userBusiness.whatsappNumber || userBusiness.telephone,
+            telephone: userBusiness.telephone,
+            teamPhotoData: userBusiness.teamPhotoData,
+          }
+        : null;
+
+    return (
+      <PublicReviewPage
+        slug={publicRoute.slug}
+        source={publicRoute.source}
+        fallbackLocalBusiness={matchingLocalBusiness}
+        onBackToApp={currentUser || isDemoMode ? handleClosePublicRoute : undefined}
+      />
+    );
+  }
+
   if (isBooting) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-[#F8FAFC]">
@@ -283,6 +360,15 @@ export default function App() {
           [activeDemoId]: merged,
         };
       });
+      if (
+        updates.googleReviewUrl !== undefined ||
+        updates.teamPhotoData !== undefined ||
+        updates.cooldownDays !== undefined ||
+        updates.whatsappNumber !== undefined ||
+        updates.telephone !== undefined
+      ) {
+        void syncDemoBusinessSettings(activeDemoId, updates);
+      }
       return;
     }
 
@@ -535,14 +621,21 @@ export default function App() {
                 onSwitchDemo={setActiveDemoId}
                 onExitDemoToAuth={handleExitDemoToAuth}
                 onToggleMission={handleToggleMission}
-                onOpenReviewModal={setReviewModal}
+                onNavigateReviewsSubTab={(subTab) => {
+                  setReviewsSubTab(subTab);
+                  setActiveTab('avis');
+                }}
                 onNavigate={setActiveTab}
               />
             )}
             {activeTab === 'avis' && (
               <ReviewsView
                 profile={activeProfile}
-                onOpenReviewModal={setReviewModal}
+                customTrades={customTrades}
+                activeSubTab={reviewsSubTab}
+                onSubTabChange={setReviewsSubTab}
+                onUpdateProfile={handleUpdateProfile}
+                onOpenPublicPreview={handleOpenPublicPreview}
               />
             )}
             {activeTab === 'visibilite' && (
@@ -611,13 +704,6 @@ export default function App() {
           })}
         </div>
       </nav>
-
-      {/* Modales d'action rapide pour les avis */}
-      <ReviewActionModals
-        activeModal={reviewModal}
-        profile={activeProfile}
-        onClose={() => setReviewModal(null)}
-      />
     </div>
   );
 }

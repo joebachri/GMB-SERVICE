@@ -6,24 +6,49 @@ import { getTradeById, getTradeTemplates } from './src/data/trades.ts';
 import { analyzeBusinessHealth } from './src/lib/antiSuspension.ts';
 import {
   addCustomTradeForUser,
+  addReviewForBusiness,
   createBusinessForUser,
+  createManualReviewRequest,
+  findBusinessRecordById,
+  findReviewRecord,
   getBusinessesForUser,
   getBusinessForUser,
   getCustomTradesForUser,
   getDemoBusinessProfile,
   getMissionsForBusiness,
+  getPublicReviewPageBySlug,
+  getReviewCustomersAndRequests,
+  getReviewsForBusiness,
   getVisibilityScansForBusiness,
+  importCsvCustomersForBusiness,
   isDemoBusinessId,
   loginUser,
+  processDailyCsvBatchForBusiness,
+  publishReviewReplyOrStatus,
+  recordPublicReviewEventBySlug,
   registerUser,
   revokeSessionToken,
+  saveReviewAiDraft,
   saveVisibilityScan,
   toggleMissionForBusiness,
   updateBusinessForUser,
+  updateDemoBusinessOverrides,
+  updateReviewCustomerStatus,
   verifySessionToken,
 } from './src/server/store.ts';
+import { generateReviewReplyDraft } from './src/server/geminiReplies.ts';
 import { executeVisibilityScan } from './src/server/visibility.ts';
-import type { AuthUser, GridSize, RadiusKm, ZoneType } from './src/types.ts';
+import type {
+  AuthUser,
+  BusinessProfile,
+  BusinessReviewStatus,
+  GridSize,
+  QrNfcSource,
+  RadiusKm,
+  ReviewChannel,
+  ReviewCustomerStatus,
+  ZoneType,
+} from './src/types.ts';
 
 dotenv.config();
 
@@ -120,10 +145,42 @@ function requireAuth(req: AuthenticatedRequest, res: Response, next: NextFunctio
   next();
 }
 
+function isValidTeamPhotoData(value: unknown): value is string {
+  if (typeof value !== 'string') return false;
+  if (value === '') return true;
+  return /^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/.test(value) && value.length <= 2_500_000;
+}
+
+function resolveBusinessAccess(
+  req: AuthenticatedRequest,
+  res: Response,
+  businessId: string,
+  handler: (userId: string | null, business: BusinessProfile) => void | Promise<void>
+): void {
+  if (isDemoBusinessId(businessId)) {
+    const found = findBusinessRecordById(businessId);
+    if (!found) {
+      res.status(404).json({ error: 'Entreprise introuvable.' });
+      return;
+    }
+    void handler(null, found.profile);
+    return;
+  }
+
+  requireAuth(req, res, () => {
+    const business = getBusinessForUser(req.authUser!.id, businessId);
+    if (!business) {
+      res.status(404).json({ error: 'Entreprise introuvable.' });
+      return;
+    }
+    void handler(req.authUser!.id, business);
+  });
+}
+
 async function createServer() {
   const app = express();
   app.set('trust proxy', 1);
-  app.use(express.json({ limit: '1mb' }));
+  app.use(express.json({ limit: '5mb' }));
 
   // Route de test de santé
   app.get('/api/health', (_req, res) => {
@@ -261,6 +318,11 @@ async function createServer() {
   app.patch('/api/businesses/:id', requireAuth, (req: AuthenticatedRequest, res) => {
     const businessId = String(req.params.id);
     const body = req.body ?? {};
+    const teamPhotoUpdate =
+      body.teamPhotoData !== undefined && isValidTeamPhotoData(body.teamPhotoData)
+        ? body.teamPhotoData || undefined
+        : undefined;
+
     const updated = updateBusinessForUser(req.authUser!.id, businessId, {
       ...(typeof body.nomEntreprise === 'string' ? { nomEntreprise: body.nomEntreprise } : {}),
       ...(typeof body.metierId === 'string' ? { metierId: body.metierId } : {}),
@@ -270,6 +332,11 @@ async function createServer() {
       ...(typeof body.adresse === 'string' ? { adresse: body.adresse } : {}),
       ...(typeof body.websiteUrl === 'string' ? { websiteUrl: body.websiteUrl } : {}),
       ...(typeof body.hasNoWebsite === 'boolean' ? { hasNoWebsite: body.hasNoWebsite } : {}),
+      ...(typeof body.googleReviewUrl === 'string' ? { googleReviewUrl: body.googleReviewUrl } : {}),
+      ...(body.teamPhotoData !== undefined && isValidTeamPhotoData(body.teamPhotoData)
+        ? { teamPhotoData: teamPhotoUpdate }
+        : {}),
+      ...(typeof body.cooldownDays === 'number' ? { cooldownDays: body.cooldownDays } : {}),
       ...(typeof body.noteGoogle === 'number' ? { noteGoogle: body.noteGoogle } : {}),
       ...(typeof body.nombreAvis === 'number' ? { nombreAvis: body.nombreAvis } : {}),
       ...(Array.isArray(body.proofChecklistIds)
@@ -515,6 +582,257 @@ async function createServer() {
       }
       await runScanForTarget(req.authUser!.id, business);
     });
+  });
+
+  // --- Étape 3 : Module Avis (Demandes, Anti-répétition, CSV, QR/NFC, Réponses IA) ---
+  app.get('/api/reviews/customers/:businessId', (req: AuthenticatedRequest, res) => {
+    const businessId = String(req.params.businessId);
+    resolveBusinessAccess(req, res, businessId, (_userId, business) => {
+      const data = getReviewCustomersAndRequests(business.id);
+      res.json({
+        ...data,
+        cooldownDays: business.cooldownDays ?? 45,
+        slug: business.slug || 'mon-entreprise',
+      });
+    });
+  });
+
+  app.post('/api/reviews/customers/:businessId', (req: AuthenticatedRequest, res) => {
+    const businessId = String(req.params.businessId);
+    const { firstName, phone, email, channel, messageText, hasCustomImage } = req.body ?? {};
+    if (typeof firstName !== 'string' || firstName.trim().length < 1) {
+      res.status(400).json({ error: 'Le prénom du client est requis.' });
+      return;
+    }
+    const validChannels: ReviewChannel[] = ['whatsapp', 'email', 'sms'];
+    const safeChannel: ReviewChannel = validChannels.includes(channel) ? channel : 'whatsapp';
+
+    resolveBusinessAccess(req, res, businessId, (_userId, business) => {
+      const result = createManualReviewRequest(business, {
+        firstName,
+        phone: typeof phone === 'string' ? phone : undefined,
+        email: typeof email === 'string' ? email : undefined,
+        channel: safeChannel,
+        messageText: typeof messageText === 'string' ? messageText : '',
+        hasCustomImage: Boolean(hasCustomImage),
+      });
+
+      if (result.blocked) {
+        res.status(409).json({
+          blocked: true,
+          error: `Ce client a déjà été sollicité récemment (protection anti-répétition ${result.cooldownDays} jours · encore ${result.daysRemaining} j).`,
+          daysRemaining: result.daysRemaining,
+          cooldownDays: result.cooldownDays,
+          customer: result.existingCustomer,
+          customers: result.customers,
+          requests: result.requests,
+        });
+        return;
+      }
+
+      res.status(201).json({
+        blocked: false,
+        customer: result.customer,
+        request: result.request,
+        customers: result.customers,
+        requests: result.requests,
+      });
+    });
+  });
+
+  app.patch('/api/reviews/customers/:businessId/:customerId', (req: AuthenticatedRequest, res) => {
+    const businessId = String(req.params.businessId);
+    const customerId = String(req.params.customerId);
+    const { status } = req.body ?? {};
+    const validStatuses: ReviewCustomerStatus[] = [
+      'queued',
+      'sent',
+      'reminded',
+      'reviewed',
+      'blocked_cooldown',
+    ];
+    if (!validStatuses.includes(status)) {
+      res.status(400).json({ error: 'Statut client invalide.' });
+      return;
+    }
+
+    resolveBusinessAccess(req, res, businessId, () => {
+      const customers = updateReviewCustomerStatus(businessId, customerId, status);
+      if (!customers) {
+        res.status(404).json({ error: 'Contact introuvable.' });
+        return;
+      }
+      res.json({ customers });
+    });
+  });
+
+  app.post('/api/reviews/import-csv/:businessId', (req: AuthenticatedRequest, res) => {
+    const businessId = String(req.params.businessId);
+    const { contacts } = req.body ?? {};
+    if (!Array.isArray(contacts) || contacts.length === 0) {
+      res.status(400).json({ error: 'Aucun contact valide à importer.' });
+      return;
+    }
+
+    const sanitizedRows = contacts
+      .slice(0, 500)
+      .filter((c): c is Record<string, unknown> => Boolean(c) && typeof c === 'object')
+      .map((c) => ({
+        firstName: typeof c.firstName === 'string' ? c.firstName : '',
+        phone: typeof c.phone === 'string' ? c.phone : undefined,
+        email: typeof c.email === 'string' ? c.email : undefined,
+      }))
+      .filter((c) => c.firstName.trim().length > 0);
+
+    if (sanitizedRows.length === 0) {
+      res.status(400).json({ error: 'Chaque ligne doit contenir au moins un prénom.' });
+      return;
+    }
+
+    resolveBusinessAccess(req, res, businessId, (_userId, business) => {
+      const result = importCsvCustomersForBusiness(business, sanitizedRows);
+      res.status(201).json(result);
+    });
+  });
+
+  app.post('/api/reviews/process-batch/:businessId', (req: AuthenticatedRequest, res) => {
+    const businessId = String(req.params.businessId);
+    const { dailyLimit } = req.body ?? {};
+    const safeLimit: 5 | 10 | 20 =
+      dailyLimit === 5 || dailyLimit === 10 || dailyLimit === 20 ? dailyLimit : 10;
+
+    resolveBusinessAccess(req, res, businessId, (_userId, business) => {
+      const result = processDailyCsvBatchForBusiness(business, safeLimit);
+      res.json(result);
+    });
+  });
+
+  app.post('/api/reviews/demo-settings/:businessId', (req, res) => {
+    const businessId = String(req.params.businessId);
+    if (!isDemoBusinessId(businessId)) {
+      res.status(403).json({ error: 'Action réservée à l’aperçu démo.' });
+      return;
+    }
+    const { googleReviewUrl, teamPhotoData, cooldownDays, whatsappNumber, telephone } = req.body ?? {};
+    const updated = updateDemoBusinessOverrides(businessId, {
+      ...(typeof googleReviewUrl === 'string' ? { googleReviewUrl } : {}),
+      ...(teamPhotoData !== undefined && isValidTeamPhotoData(teamPhotoData)
+        ? { teamPhotoData: teamPhotoData || undefined }
+        : {}),
+      ...(typeof cooldownDays === 'number' && cooldownDays >= 1 && cooldownDays <= 180
+        ? { cooldownDays: Math.round(cooldownDays) }
+        : {}),
+      ...(typeof whatsappNumber === 'string' ? { whatsappNumber } : {}),
+      ...(typeof telephone === 'string' ? { telephone } : {}),
+    });
+    res.json({ business: updated });
+  });
+
+  app.get('/api/reviews/list/:businessId', (req: AuthenticatedRequest, res) => {
+    const businessId = String(req.params.businessId);
+    resolveBusinessAccess(req, res, businessId, (userId, business) => {
+      const reviews = getReviewsForBusiness(business, userId);
+      res.json({ reviews });
+    });
+  });
+
+  app.post('/api/reviews/list/:businessId', (req: AuthenticatedRequest, res) => {
+    const businessId = String(req.params.businessId);
+    const { authorName, rating, comment } = req.body ?? {};
+    if (typeof authorName !== 'string' || authorName.trim().length < 2) {
+      res.status(400).json({ error: 'Le nom du client est requis.' });
+      return;
+    }
+    resolveBusinessAccess(req, res, businessId, () => {
+      const reviews = addReviewForBusiness(businessId, {
+        authorName,
+        rating: typeof rating === 'number' ? rating : 5,
+        comment: typeof comment === 'string' ? comment : '',
+      });
+      res.status(201).json({ reviews });
+    });
+  });
+
+  app.post('/api/reviews/:reviewId/generate-reply', async (req: AuthenticatedRequest, res) => {
+    const reviewId = String(req.params.reviewId);
+    const found = findReviewRecord(reviewId);
+    if (!found) {
+      res.status(404).json({ error: 'Avis introuvable.' });
+      return;
+    }
+
+    resolveBusinessAccess(req, res, found.businessId, async (userId, business) => {
+      try {
+        const customTrades = userId ? getCustomTradesForUser(userId) : [];
+        const trade = getTradeById(business.metierId, customTrades);
+        const generated = await generateReviewReplyDraft({
+          review: found.review,
+          businessName: business.nomEntreprise,
+          trade,
+          city: business.ville,
+        });
+        const updatedReview = saveReviewAiDraft(found.businessId, reviewId, generated.reply);
+        res.json({
+          reply: generated.reply,
+          usedGemini: generated.usedGemini,
+          review: updatedReview,
+        });
+      } catch (err) {
+        const message =
+          err instanceof Error && err.message
+            ? err.message
+            : 'Erreur lors de la rédaction avec l’IA.';
+        res.status(502).json({ error: message });
+      }
+    });
+  });
+
+  app.post('/api/reviews/:reviewId/publish-reply', (req: AuthenticatedRequest, res) => {
+    const reviewId = String(req.params.reviewId);
+    const found = findReviewRecord(reviewId);
+    if (!found) {
+      res.status(404).json({ error: 'Avis introuvable.' });
+      return;
+    }
+    const { finalReply, status } = req.body ?? {};
+    const validStatuses: BusinessReviewStatus[] = ['pending', 'replied', 'deleted_by_google'];
+    const safeStatus = validStatuses.includes(status) ? status : undefined;
+
+    resolveBusinessAccess(req, res, found.businessId, () => {
+      const saved = publishReviewReplyOrStatus(found.businessId, reviewId, {
+        finalReply: typeof finalReply === 'string' ? finalReply : undefined,
+        status: safeStatus,
+      });
+      if (!saved) {
+        res.status(404).json({ error: 'Avis introuvable.' });
+        return;
+      }
+      res.json(saved);
+    });
+  });
+
+  // --- Routes publiques de collecte QR / NFC (sans connexion) ---
+  app.get('/api/public/review-page/:slug', (req, res) => {
+    const slug = String(req.params.slug);
+    const page = getPublicReviewPageBySlug(slug);
+    if (!page) {
+      res.status(404).json({ error: 'Entreprise introuvable.' });
+      return;
+    }
+    res.json({ page });
+  });
+
+  app.post('/api/public/review-event/:slug', (req, res) => {
+    const slug = String(req.params.slug);
+    const { source } = req.body ?? {};
+    const validSources: QrNfcSource[] = ['qr', 'nfc', 'direct'];
+    const safeSource: QrNfcSource = validSources.includes(source) ? source : 'direct';
+    const stats = recordPublicReviewEventBySlug(slug, safeSource);
+    if (!stats) {
+      res.status(404).json({ error: 'Entreprise introuvable.' });
+      return;
+    }
+    res.status(201).json({ stats });
   });
 
   const isProduction = process.env.NODE_ENV === 'production';
