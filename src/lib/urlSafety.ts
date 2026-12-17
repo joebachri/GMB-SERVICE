@@ -45,3 +45,12 @@ export function buildPublicReviewUrl(slug: string, source?: 'qr' | 'nfc' | 'dire
   const suffix = source ? `?src=${source}` : '';
   return `${origin}/r/${encodeURIComponent(slug)}${suffix}`;
 }
+
+export function buildPublicMiniSiteUrl(slug: string, googleUtm = false): string {
+  const origin =
+    typeof window !== 'undefined' && window.location?.origin
+      ? window.location.origin
+      : 'https://businessprolocal.fr';
+  const suffix = googleUtm ? '?utm_source=google&utm_medium=fiche' : '';
+  return `${origin}/site/${encodeURIComponent(slug)}${suffix}`;
+}

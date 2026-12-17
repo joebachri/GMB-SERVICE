@@ -11,11 +11,13 @@ import {
 } from 'lucide-react';
 import { getTradeById, getZoneLabel } from '../data/trades';
 import { buildDynamicWeeklyMissions } from '../lib/dynamicMissions';
+import { slugifyBusinessName } from '../lib/urlSafety';
 import {
   AppTab,
   BusinessProfile,
   DemoProfileId,
   ReviewsSubTab,
+  RoiSummary,
   Trade,
   VisibilityScan,
   VisibilitySubTab,
@@ -27,6 +29,7 @@ interface HomeViewProps {
   latestScan?: VisibilityScan | null;
   pendingReviewsCount: number;
   hasWeeklyPost: boolean;
+  roiSummary?: RoiSummary | null;
   isDemoMode: boolean;
   activeDemoId: DemoProfileId;
   onSwitchDemo: (id: DemoProfileId) => void;
@@ -34,6 +37,7 @@ interface HomeViewProps {
   onToggleMission: (missionId: string) => void;
   onNavigateReviewsSubTab: (subTab: ReviewsSubTab) => void;
   onNavigateVisibilitySubTab: (subTab: VisibilitySubTab) => void;
+  onOpenPublicMiniSite?: (slug: string) => void;
   onNavigate: (tab: AppTab) => void;
 }
 
@@ -43,6 +47,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
   latestScan,
   pendingReviewsCount,
   hasWeeklyPost,
+  roiSummary,
   isDemoMode,
   activeDemoId,
   onSwitchDemo,
@@ -50,9 +55,11 @@ export const HomeView: React.FC<HomeViewProps> = ({
   onToggleMission,
   onNavigateReviewsSubTab,
   onNavigateVisibilitySubTab,
+  onOpenPublicMiniSite,
   onNavigate,
 }) => {
   const trade = getTradeById(profile.metierId, customTrades);
+  const siteSlug = profile.slug || slugifyBusinessName(profile.nomEntreprise);
   const missions = buildDynamicWeeklyMissions({
     profile,
     trade,
@@ -64,6 +71,8 @@ export const HomeView: React.FC<HomeViewProps> = ({
     profile.missionsTermineesIds.includes(m.id)
   ).length;
   const isHealthy = profile.scoreSante >= 80;
+  const realClicksCount = roiSummary ? roiSummary.totalContacts : profile.clicsMois;
+  const newQuotesCount = roiSummary?.newLeadsCount ?? 0;
 
   return (
     <div className="space-y-6">
@@ -294,10 +303,24 @@ export const HomeView: React.FC<HomeViewProps> = ({
                   <p className="text-sm font-semibold text-slate-700">
                     Clics Appeler / WhatsApp ce mois-ci
                   </p>
-                  <p className="text-xs text-slate-500">Demandes directes de clients</p>
+                  <p className="text-xs text-slate-500">
+                    {roiSummary
+                      ? `${roiSummary.callClicks} appel(s) · ${roiSummary.whatsappClicks} WhatsApp · ${roiSummary.quoteCount} devis`
+                      : 'Demandes directes de clients'}
+                  </p>
+                  {newQuotesCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => onNavigate('mini-site')}
+                      className="mt-1.5 inline-flex items-center gap-1 rounded-lg bg-orange-50 px-2 py-0.5 text-xs font-bold text-[#EA580C] hover:bg-orange-100"
+                    >
+                      {newQuotesCount} nouvelle{newQuotesCount > 1 ? 's' : ''} demande
+                      {newQuotesCount > 1 ? 's' : ''} de devis à traiter →
+                    </button>
+                  )}
                 </div>
                 <span className="font-mono-nums text-2xl font-bold text-slate-900">
-                  {profile.clicsMois}
+                  {realClicksCount}
                 </span>
               </div>
 
@@ -385,14 +408,27 @@ export const HomeView: React.FC<HomeViewProps> = ({
             >
               Voir ma position sur la carte
             </button>
-            <button
-              type="button"
-              onClick={() => onNavigate('mini-site')}
-              className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-slate-300 bg-[#F8FAFC] px-4 text-sm font-semibold text-slate-900 transition-colors hover:border-[#1D4ED8] hover:bg-blue-50 hover:text-[#1D4ED8]"
-            >
-              <ExternalLink className="h-4 w-4" />
-              Ouvrir mon Mini-Site professionnel
-            </button>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <button
+                type="button"
+                onClick={() => onNavigate('mini-site')}
+                className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-slate-300 bg-[#F8FAFC] px-3 text-xs font-semibold text-slate-900 transition-colors hover:border-[#1D4ED8] hover:bg-blue-50 hover:text-[#1D4ED8] sm:text-sm"
+              >
+                Éditer mon Mini-Site
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  onOpenPublicMiniSite
+                    ? onOpenPublicMiniSite(siteSlug)
+                    : onNavigate('mini-site')
+                }
+                className="flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 text-xs font-semibold text-[#1D4ED8] transition-colors hover:border-[#1D4ED8] hover:bg-blue-50 sm:text-sm"
+              >
+                <ExternalLink className="h-3.5 w-3.5 shrink-0" />
+                <span>/site/{siteSlug}</span>
+              </button>
+            </div>
           </div>
         </section>
       </div>

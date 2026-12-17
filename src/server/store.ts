@@ -4,6 +4,7 @@ import { getTradeById, getTradeTemplates } from '../data/trades.ts';
 import { analyzeBusinessHealth } from '../lib/antiSuspension.ts';
 import { sanitizeExternalHttpUrl, slugifyBusinessName } from '../lib/urlSafety.ts';
 import type {
+  AiVisibilityCheck,
   AuthUser,
   AutomationSettings,
   BusinessMission,
@@ -15,13 +16,25 @@ import type {
   GooglePostStatus,
   MessageQueueItem,
   MessageQueueJobType,
+  MiniSiteConfig,
+  MiniSiteFaqItem,
+  MiniSiteGalleryItem,
+  MiniSiteServiceItem,
+  MiniSiteThemeStyle,
+  PublicMiniSiteData,
   PublicReviewPageData,
   QrNfcEvent,
   QrNfcSource,
   QrNfcStats,
+  QuoteLead,
+  QuoteLeadStatus,
   ReviewChannel,
   ReviewCustomer,
   ReviewRequestRecord,
+  RoiEventRecord,
+  RoiEventType,
+  RoiSummary,
+  RoiTrafficSource,
   Trade,
   VisibilityScan,
 } from '../types.ts';
@@ -63,6 +76,12 @@ const qrNfcEventsByBusiness = new Map<string, QrNfcEvent[]>();
 const automationSettingsByBusiness = new Map<string, AutomationSettings>();
 const messageQueueByBusiness = new Map<string, MessageQueueItem[]>();
 const googlePostsByBusiness = new Map<string, GooglePostDraft[]>();
+
+// Étape 5 : Mini-Site, ROI, Devis & Visibilité dans les IA
+const miniSitesByBusiness = new Map<string, MiniSiteConfig>();
+const roiEventsByBusiness = new Map<string, RoiEventRecord[]>();
+const quoteLeadsByBusiness = new Map<string, QuoteLead[]>();
+const aiVisibilityChecksByBusiness = new Map<string, AiVisibilityCheck[]>();
 
 // Overrides en mémoire pour les profils démo (slug, lien Google, photo, délai)
 const demoOverridesById = new Map<DemoProfileId, Partial<BusinessProfile>>();
@@ -288,6 +307,68 @@ function ensureDemoSeeded(demoId: DemoProfileId): void {
         createdAt: new Date(now - 2 * 86400000).toISOString(),
       },
     ]);
+  }
+  if (!miniSitesByBusiness.has(demoId)) {
+    const profile = getDemoBusinessProfile(demoId);
+    const trade = getTradeById(profile.metierId);
+    miniSitesByBusiness.set(demoId, createDefaultMiniSiteConfig(profile, trade, true));
+  }
+  if (!roiEventsByBusiness.has(demoId)) {
+    const now = Date.now();
+    const events: RoiEventRecord[] =
+      demoId === 'atlas-menuiserie'
+        ? [
+            { id: 'roi-d-1', businessId: demoId, eventType: 'page_view', trafficSource: 'google_utm', createdAt: new Date(now - 3600000 * 4).toISOString() },
+            { id: 'roi-d-2', businessId: demoId, eventType: 'page_view', trafficSource: 'mini_site', createdAt: new Date(now - 86400000 * 1).toISOString() },
+            { id: 'roi-d-3', businessId: demoId, eventType: 'call_click', trafficSource: 'google_utm', createdAt: new Date(now - 86400000 * 1).toISOString() },
+            { id: 'roi-d-4', businessId: demoId, eventType: 'whatsapp_click', trafficSource: 'mini_site', createdAt: new Date(now - 86400000 * 2).toISOString() },
+            { id: 'roi-d-5', businessId: demoId, eventType: 'quote_submit', trafficSource: 'google_utm', createdAt: new Date(now - 86400000 * 2).toISOString() },
+          ]
+        : [
+            { id: 'roi-c-1', businessId: demoId, eventType: 'page_view', trafficSource: 'google_utm', createdAt: new Date(now - 3600000 * 2).toISOString() },
+            { id: 'roi-c-2', businessId: demoId, eventType: 'call_click', trafficSource: 'google_utm', createdAt: new Date(now - 3600000 * 6).toISOString() },
+            { id: 'roi-c-3', businessId: demoId, eventType: 'whatsapp_click', trafficSource: 'mini_site', createdAt: new Date(now - 86400000 * 1).toISOString() },
+            { id: 'roi-c-4', businessId: demoId, eventType: 'quote_submit', trafficSource: 'mini_site', createdAt: new Date(now - 86400000 * 3).toISOString() },
+          ];
+    roiEventsByBusiness.set(demoId, events);
+  }
+  if (!quoteLeadsByBusiness.has(demoId)) {
+    const now = Date.now();
+    quoteLeadsByBusiness.set(
+      demoId,
+      demoId === 'atlas-menuiserie'
+        ? [
+            {
+              id: 'lead-atlas-1',
+              businessId: demoId,
+              clientName: 'Marc Laurent',
+              clientPhone: '06 48 12 39 74',
+              description: 'Pose de placard dressing sur mesure dans une chambre à Villeurbanne (2m80 de large).',
+              status: 'new',
+              createdAt: new Date(now - 3600000 * 5).toISOString(),
+            },
+            {
+              id: 'lead-atlas-2',
+              businessId: demoId,
+              clientName: 'Hélène Martin',
+              clientPhone: '07 62 90 15 41',
+              description: 'Rénovation de 4 fenêtres bois sur Lyon 6e, souhaiterait un passage pour mesures.',
+              status: 'contacted',
+              createdAt: new Date(now - 86400000 * 3).toISOString(),
+            },
+          ]
+        : [
+            {
+              id: 'lead-coiff-1',
+              businessId: demoId,
+              clientName: 'Camille Moreau',
+              clientPhone: '06 91 22 48 03',
+              description: 'Demande de rendez-vous forfait coupe + balayage naturel vendredi matin.',
+              status: 'new',
+              createdAt: new Date(now - 3600000 * 3).toISOString(),
+            },
+          ]
+    );
   }
 }
 
@@ -1410,4 +1491,497 @@ export function findBusinessBySenderPhone(phoneNumber: string): {
     return { userId: null, profile: coiff };
   }
   return null;
+}
+
+// --- Étape 5 : Mini-Site Vitrine, ROI, Devis, JSON-LD, llms.txt & Visibilité IA ---
+
+export function createDefaultMiniSiteConfig(
+  profile: BusinessProfile,
+  trade: Trade,
+  isPublished = true
+): MiniSiteConfig {
+  const { keywords } = getTradeTemplates(trade, profile.ville);
+  const cityClean = profile.ville.split('&')[0].trim() || profile.ville;
+  const lowerTrade = trade.name.toLowerCase();
+
+  const defaultServices: MiniSiteServiceItem[] = [
+    {
+      id: 'srv-1',
+      title: `${trade.name} sur mesure & entretien`,
+      description: `Prestation complète de ${lowerTrade} réalisée avec soin et finitions garanties.`,
+      priceHint: 'Devis gratuit',
+    },
+    {
+      id: 'srv-2',
+      title: keywords[0].charAt(0).toUpperCase() + keywords[0].slice(1),
+      description: `Intervention rapide sur ${cityClean} et les communes voisines.`,
+      priceHint: 'Sur devis',
+    },
+    {
+      id: 'srv-3',
+      title: keywords[1].charAt(0).toUpperCase() + keywords[1].slice(1),
+      description: `Conseils personnalisés et matériel professionnel adapté à votre besoin.`,
+    },
+    {
+      id: 'srv-4',
+      title: 'Dépannage & réparation rapide',
+      description: `Prise en charge réactive pour remettre vos installations ou équipements en état.`,
+    },
+    {
+      id: 'srv-5',
+      title: 'Accompagnement & garantie pro',
+      description: `Interlocuteur unique du premier appel jusqu’à la livraison finale.`,
+    },
+  ];
+
+  const defaultFaq: MiniSiteFaqItem[] = [
+    {
+      id: 'faq-1',
+      question: `Dans quelles communes intervenez-vous autour de ${cityClean} ?`,
+      answer: `${profile.nomEntreprise} intervient à ${profile.ville} et dans les secteurs alentour sur rendez-vous.`,
+    },
+    {
+      id: 'faq-2',
+      question: 'Comment demander un devis ou un tarif ?',
+      answer: `Appelez directement le ${profile.telephone} ou envoyez votre demande en 30 secondes via le formulaire sur cette page.`,
+    },
+    {
+      id: 'faq-3',
+      question: 'Quels sont vos délais habituels ?',
+      answer: 'Nous vous rappelons sous 24h ouvrées pour fixer un créneau adapté à votre urgence ou projet.',
+    },
+    {
+      id: 'faq-4',
+      question: 'Proposez-vous des conseils personnalisés avant intervention ?',
+      answer: `Oui, chaque projet de ${lowerTrade} débute par un échange clair sur vos attentes et votre budget.`,
+    },
+  ];
+
+  const posts = googlePostsByBusiness.get(profile.id) ?? [];
+  const gallery: MiniSiteGalleryItem[] = posts
+    .filter((p) => Boolean(p.imageData))
+    .slice(0, 6)
+    .map((p, i) => ({
+      id: `gal-${i + 1}`,
+      imageData: p.imageData!,
+      caption: p.title,
+    }));
+
+  if (gallery.length === 0 && profile.teamPhotoData) {
+    gallery.push({
+      id: 'gal-team',
+      imageData: profile.teamPhotoData,
+      caption: profile.nomEntreprise,
+    });
+  }
+
+  return {
+    id: `site_${profile.id}`,
+    businessId: profile.id,
+    isPublished,
+    themeStyle: trade.zoneType === 'storefront' ? 'atelier_moderne' : 'artisan_pro',
+    primaryColor: '#1D4ED8',
+    headline: `${trade.name} de confiance à ${cityClean}`,
+    aboutText: `${profile.nomEntreprise} accompagne les particuliers et professionnels à ${profile.ville} pour tous leurs besoins en ${lowerTrade}. Travail soigné, délais tenus et échange direct sans intermédiaire.`,
+    services: defaultServices,
+    serviceAreasText:
+      trade.zoneType === 'storefront'
+        ? `${profile.adresse ? `${profile.adresse} · ` : ''}${profile.ville} et alentours`
+        : `${profile.ville} et communes voisines (rayon 20 km)`,
+    gallery,
+    faq: defaultFaq,
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+export function getOrCreateMiniSite(
+  profile: BusinessProfile,
+  userId?: string | null
+): MiniSiteConfig {
+  if (isDemoBusinessId(profile.id)) ensureDemoSeeded(profile.id);
+  let site = miniSitesByBusiness.get(profile.id);
+  if (!site) {
+    const customTrades = userId ? getCustomTradesForUser(userId) : [];
+    const trade = getTradeById(profile.metierId, customTrades);
+    site = createDefaultMiniSiteConfig(profile, trade, true);
+    miniSitesByBusiness.set(profile.id, site);
+  }
+  return site;
+}
+
+export function updateMiniSiteConfig(
+  profile: BusinessProfile,
+  userId: string | null,
+  updates: Partial<
+    Pick<
+      MiniSiteConfig,
+      | 'isPublished'
+      | 'themeStyle'
+      | 'primaryColor'
+      | 'headline'
+      | 'aboutText'
+      | 'services'
+      | 'serviceAreasText'
+      | 'gallery'
+      | 'faq'
+    >
+  >
+): MiniSiteConfig {
+  const current = getOrCreateMiniSite(profile, userId);
+  const validThemes: MiniSiteThemeStyle[] = ['artisan_pro', 'atelier_moderne', 'epure'];
+  const safeTheme = updates.themeStyle && validThemes.includes(updates.themeStyle)
+    ? updates.themeStyle
+    : current.themeStyle;
+  const safeColor =
+    typeof updates.primaryColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(updates.primaryColor.trim())
+      ? updates.primaryColor.trim()
+      : current.primaryColor;
+
+  const next: MiniSiteConfig = {
+    ...current,
+    ...(typeof updates.isPublished === 'boolean' ? { isPublished: updates.isPublished } : {}),
+    themeStyle: safeTheme,
+    primaryColor: safeColor,
+    ...(typeof updates.headline === 'string' && updates.headline.trim()
+      ? { headline: updates.headline.trim().slice(0, 140) }
+      : {}),
+    ...(typeof updates.aboutText === 'string' && updates.aboutText.trim()
+      ? { aboutText: updates.aboutText.trim().slice(0, 1500) }
+      : {}),
+    ...(Array.isArray(updates.services)
+      ? {
+          services: updates.services
+            .filter((s) => s && typeof s.title === 'string' && s.title.trim())
+            .slice(0, 12)
+            .map((s, idx) => ({
+              id: typeof s.id === 'string' && s.id ? s.id : `srv-${idx + 1}`,
+              title: s.title.trim().slice(0, 100),
+              description: typeof s.description === 'string' ? s.description.trim().slice(0, 260) : undefined,
+              priceHint: typeof s.priceHint === 'string' ? s.priceHint.trim().slice(0, 40) : undefined,
+            })),
+        }
+      : {}),
+    ...(typeof updates.serviceAreasText === 'string'
+      ? { serviceAreasText: updates.serviceAreasText.trim().slice(0, 260) }
+      : {}),
+    ...(Array.isArray(updates.gallery)
+      ? {
+          gallery: updates.gallery
+            .filter((g) => g && typeof g.imageData === 'string' && g.imageData.startsWith('data:image/'))
+            .slice(0, 10)
+            .map((g, idx) => ({
+              id: typeof g.id === 'string' && g.id ? g.id : `gal-${idx + 1}`,
+              imageData: g.imageData,
+              caption: typeof g.caption === 'string' ? g.caption.trim().slice(0, 120) : undefined,
+            })),
+        }
+      : {}),
+    ...(Array.isArray(updates.faq)
+      ? {
+          faq: updates.faq
+            .filter((f) => f && typeof f.question === 'string' && f.question.trim() && typeof f.answer === 'string' && f.answer.trim())
+            .slice(0, 8)
+            .map((f, idx) => ({
+              id: typeof f.id === 'string' && f.id ? f.id : `faq-${idx + 1}`,
+              question: f.question.trim().slice(0, 180),
+              answer: f.answer.trim().slice(0, 500),
+            })),
+        }
+      : {}),
+    updatedAt: new Date().toISOString(),
+  };
+
+  miniSitesByBusiness.set(profile.id, next);
+  return next;
+}
+
+export function buildMiniSiteJsonLd(
+  profile: BusinessProfile,
+  trade: Trade,
+  site: MiniSiteConfig,
+  reviews: BusinessReview[],
+  baseUrl?: string
+): Record<string, unknown> {
+  const slug = profile.slug || slugifyBusinessName(profile.nomEntreprise);
+  const siteUrl = baseUrl
+    ? `${baseUrl.replace(/\/$/, '')}/site/${slug}`
+    : `https://businessprolocal.fr/site/${slug}`;
+
+  const topReviews = reviews
+    .filter((r) => r.rating >= 4 && r.status !== 'deleted_by_google')
+    .slice(0, 5)
+    .map((r) => ({
+      '@type': 'Review',
+      author: { '@type': 'Person', name: r.authorName },
+      reviewRating: {
+        '@type': 'Rating',
+        ratingValue: r.rating,
+        bestRating: 5,
+      },
+      reviewBody: r.comment,
+    }));
+
+  const localBusinessNode: Record<string, unknown> = {
+    '@type': 'LocalBusiness',
+    '@id': `${siteUrl}#business`,
+    name: profile.nomEntreprise,
+    description: site.aboutText,
+    url: siteUrl,
+    telephone: profile.telephone,
+    areaServed: site.serviceAreasText || profile.ville,
+    knowsAbout: [trade.name, ...site.services.map((s) => s.title)],
+    address: {
+      '@type': 'PostalAddress',
+      ...(profile.adresse ? { streetAddress: profile.adresse } : {}),
+      addressLocality: profile.ville,
+      addressCountry: 'FR',
+    },
+    aggregateRating: {
+      '@type': 'AggregateRating',
+      ratingValue: profile.noteGoogle,
+      reviewCount: Math.max(1, profile.nombreAvis),
+      bestRating: 5,
+    },
+    ...(topReviews.length > 0 ? { review: topReviews } : {}),
+  };
+
+  const faqNode: Record<string, unknown> = {
+    '@type': 'FAQPage',
+    '@id': `${siteUrl}#faq`,
+    mainEntity: site.faq.map((f) => ({
+      '@type': 'Question',
+      name: f.question,
+      acceptedAnswer: {
+        '@type': 'Answer',
+        text: f.answer,
+      },
+    })),
+  };
+
+  return {
+    '@context': 'https://schema.org',
+    '@graph': [localBusinessNode, faqNode],
+  };
+}
+
+export function buildMiniSiteLlmsTxt(
+  profile: BusinessProfile,
+  trade: Trade,
+  site: MiniSiteConfig,
+  baseUrl?: string
+): string {
+  const slug = profile.slug || slugifyBusinessName(profile.nomEntreprise);
+  const siteUrl = baseUrl
+    ? `${baseUrl.replace(/\/$/, '')}/site/${slug}`
+    : `https://businessprolocal.fr/site/${slug}`;
+
+  const lines: string[] = [
+    `# ${profile.nomEntreprise}`,
+    `> ${site.headline} (${trade.name} à ${profile.ville})`,
+    '',
+    `## Présentation`,
+    site.aboutText,
+    '',
+    `## Coordonnées & Zone d'intervention`,
+    `- Métier : ${trade.name}`,
+    `- Ville & zone desservie : ${site.serviceAreasText || profile.ville}`,
+    ...(profile.adresse ? [`- Adresse : ${profile.adresse}`] : []),
+    `- Téléphone : ${profile.telephone}`,
+    ...(profile.whatsappNumber ? [`- WhatsApp : ${profile.whatsappNumber}`] : []),
+    `- Horaires habituels : Lundi au Samedi, 08h30 - 19h00`,
+    `- Note Google : ${profile.noteGoogle.toFixed(1)}/5 (${profile.nombreAvis} avis clients)`,
+    `- Page officielle : ${siteUrl}`,
+    '',
+    `## Prestations principales`,
+    ...site.services.map(
+      (s) =>
+        `- ${s.title}${s.priceHint ? ` (${s.priceHint})` : ''}${s.description ? ` : ${s.description}` : ''}`
+    ),
+    '',
+    `## Questions fréquentes`,
+    ...site.faq.flatMap((f) => [`### ${f.question}`, f.answer, '']),
+  ];
+
+  return lines.join('\n').trim() + '\n';
+}
+
+export function getPublicMiniSiteBySlug(
+  slug: string,
+  baseUrl?: string,
+  options?: { wantsPreview?: boolean; viewerUserId?: string | null }
+): PublicMiniSiteData | null {
+  const match = findBusinessBySlug(slug);
+  if (!match) return null;
+
+  const { userId, profile } = match;
+  if (isDemoBusinessId(profile.id)) ensureDemoSeeded(profile.id);
+  const customTrades = userId ? getCustomTradesForUser(userId) : [];
+  const trade = getTradeById(profile.metierId, customTrades);
+  const site = getOrCreateMiniSite(profile, userId);
+
+  const canPreviewUnpublished =
+    Boolean(options?.wantsPreview) &&
+    (isDemoBusinessId(profile.id) || (Boolean(options?.viewerUserId) && options?.viewerUserId === userId));
+
+  if (!site.isPublished && !canPreviewUnpublished) {
+    return null;
+  }
+
+  const allReviews = getReviewsForBusiness(profile, userId);
+  const positiveReviews = allReviews.filter(
+    (r) => r.rating >= 4 && r.status !== 'deleted_by_google'
+  );
+
+  return {
+    businessId: profile.id,
+    slug: profile.slug || slugifyBusinessName(profile.nomEntreprise),
+    nomEntreprise: profile.nomEntreprise,
+    tradeName: trade.name,
+    zoneType: trade.zoneType,
+    ville: profile.ville,
+    adresse: profile.adresse,
+    telephone: profile.telephone,
+    whatsappNumber: profile.whatsappNumber || profile.telephone,
+    noteGoogle: profile.noteGoogle,
+    nombreAvis: profile.nombreAvis,
+    site,
+    reviews: positiveReviews,
+    jsonLd: buildMiniSiteJsonLd(profile, trade, site, positiveReviews, baseUrl),
+    llmsTxt: buildMiniSiteLlmsTxt(profile, trade, site, baseUrl),
+  };
+}
+
+export function recordRoiEventBySlug(
+  slug: string,
+  eventType: RoiEventType,
+  trafficSource: RoiTrafficSource
+): RoiEventRecord | null {
+  const match = findBusinessBySlug(slug);
+  if (!match) return null;
+  const businessId = match.profile.id;
+  if (isDemoBusinessId(businessId)) ensureDemoSeeded(businessId);
+
+  const event: RoiEventRecord = {
+    id: `roi_${crypto.randomUUID().slice(0, 8)}`,
+    businessId,
+    eventType,
+    trafficSource,
+    createdAt: new Date().toISOString(),
+  };
+
+  const current = roiEventsByBusiness.get(businessId) ?? [];
+  roiEventsByBusiness.set(businessId, [event, ...current].slice(0, 1000));
+  return event;
+}
+
+export function createQuoteLeadBySlug(
+  slug: string,
+  payload: {
+    clientName: string;
+    clientPhone: string;
+    description: string;
+    trafficSource?: RoiTrafficSource;
+  }
+): { lead: QuoteLead; event: RoiEventRecord } | null {
+  const match = findBusinessBySlug(slug);
+  if (!match) return null;
+  const businessId = match.profile.id;
+  if (isDemoBusinessId(businessId)) ensureDemoSeeded(businessId);
+
+  const nowIso = new Date().toISOString();
+  const lead: QuoteLead = {
+    id: `lead_${crypto.randomUUID().slice(0, 8)}`,
+    businessId,
+    clientName: payload.clientName.trim().slice(0, 100),
+    clientPhone: payload.clientPhone.trim().slice(0, 40),
+    description: payload.description.trim().slice(0, 800),
+    status: 'new',
+    createdAt: nowIso,
+  };
+
+  const currentLeads = quoteLeadsByBusiness.get(businessId) ?? [];
+  quoteLeadsByBusiness.set(businessId, [lead, ...currentLeads].slice(0, 200));
+
+  const event = recordRoiEventBySlug(
+    slug,
+    'quote_submit',
+    payload.trafficSource ?? 'mini_site'
+  )!;
+
+  return { lead, event };
+}
+
+export function getRoiSummaryForBusiness(businessId: string): RoiSummary {
+  if (isDemoBusinessId(businessId)) ensureDemoSeeded(businessId);
+  const events = roiEventsByBusiness.get(businessId) ?? [];
+  const leads = quoteLeadsByBusiness.get(businessId) ?? [];
+  const monthStartMs = Date.now() - 30 * 24 * 60 * 60 * 1000;
+
+  let monthViews = 0;
+  let callClicks = 0;
+  let whatsappClicks = 0;
+  let quoteCount = 0;
+
+  for (const ev of events) {
+    if (new Date(ev.createdAt).getTime() < monthStartMs) continue;
+    if (ev.eventType === 'page_view') monthViews += 1;
+    else if (ev.eventType === 'call_click') callClicks += 1;
+    else if (ev.eventType === 'whatsapp_click') whatsappClicks += 1;
+    else if (ev.eventType === 'quote_submit') quoteCount += 1;
+  }
+
+  return {
+    monthViews,
+    callClicks,
+    whatsappClicks,
+    quoteCount,
+    totalContacts: callClicks + whatsappClicks + quoteCount,
+    newLeadsCount: leads.filter((l) => l.status === 'new').length,
+    leads,
+  };
+}
+
+export function findLeadBusinessId(leadId: string): string | null {
+  ensureDemoSeeded('atlas-menuiserie');
+  ensureDemoSeeded('atelier-coiffure');
+  for (const [businessId, list] of quoteLeadsByBusiness.entries()) {
+    if (list.some((l) => l.id === leadId)) {
+      return businessId;
+    }
+  }
+  return null;
+}
+
+export function updateQuoteLeadStatus(
+  businessId: string,
+  leadId: string,
+  status: QuoteLeadStatus
+): QuoteLead | null {
+  if (isDemoBusinessId(businessId)) ensureDemoSeeded(businessId);
+  const leads = quoteLeadsByBusiness.get(businessId) ?? [];
+  const idx = leads.findIndex((l) => l.id === leadId);
+  if (idx === -1) return null;
+
+  const updated: QuoteLead = { ...leads[idx], status };
+  quoteLeadsByBusiness.set(
+    businessId,
+    leads.map((l, i) => (i === idx ? updated : l))
+  );
+  return updated;
+}
+
+export function getAiVisibilityChecksForBusiness(businessId: string): AiVisibilityCheck[] {
+  if (isDemoBusinessId(businessId)) ensureDemoSeeded(businessId);
+  return aiVisibilityChecksByBusiness.get(businessId) ?? [];
+}
+
+export function saveAiVisibilityCheck(
+  businessId: string,
+  check: AiVisibilityCheck
+): AiVisibilityCheck[] {
+  if (isDemoBusinessId(businessId)) ensureDemoSeeded(businessId);
+  const existing = aiVisibilityChecksByBusiness.get(businessId) ?? [];
+  const next = [check, ...existing].slice(0, 15);
+  aiVisibilityChecksByBusiness.set(businessId, next);
+  return next;
 }

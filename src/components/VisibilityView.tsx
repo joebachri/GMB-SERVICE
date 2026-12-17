@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  Bot,
   Building2,
   Camera,
   CheckCircle2,
@@ -20,10 +21,12 @@ import { getTradeById, getTradeTemplates, getZoneLabel } from '../data/trades';
 import { fetchVisibilityScans, runVisibilityScanApi } from '../lib/api';
 import { analyzeBusinessHealth } from '../lib/antiSuspension';
 import {
+  AppTab,
   BusinessProfile,
   GooglePostDraft,
   GridSize,
   RadiusKm,
+  ReviewsSubTab,
   Trade,
   VisibilityGridPoint,
   VisibilityScan,
@@ -31,6 +34,7 @@ import {
 } from '../types';
 import { AntiSuspensionCard } from './AntiSuspensionCard';
 import { VisibilityMap } from './VisibilityMap';
+import { AiVisibilityTab } from './visibility/AiVisibilityTab';
 import { PostsAssistantTab } from './visibility/PostsAssistantTab';
 
 interface VisibilityViewProps {
@@ -42,6 +46,7 @@ interface VisibilityViewProps {
   onScansUpdated: (scans: VisibilityScan[], updatedBusiness?: BusinessProfile | null) => void;
   onToggleProofItem: (itemId: string) => void;
   onPostsSynced?: (posts: GooglePostDraft[]) => void;
+  onNavigateTab?: (tab: AppTab, reviewsSubTab?: ReviewsSubTab) => void;
 }
 
 export const VisibilityView: React.FC<VisibilityViewProps> = ({
@@ -53,6 +58,7 @@ export const VisibilityView: React.FC<VisibilityViewProps> = ({
   onScansUpdated,
   onToggleProofItem,
   onPostsSynced,
+  onNavigateTab,
 }) => {
   const [internalSubTab, setInternalSubTab] = useState<VisibilitySubTab>('map');
   const subTab = activeSubTab ?? internalSubTab;
@@ -208,11 +214,11 @@ export const VisibilityView: React.FC<VisibilityViewProps> = ({
   return (
     <div className="space-y-6">
       {/* Sous-onglets en haut de Visibilité */}
-      <div className="grid grid-cols-1 gap-1.5 rounded-2xl border border-slate-200 bg-white p-1.5 md:grid-cols-3">
+      <div className="grid grid-cols-1 gap-1.5 rounded-2xl border border-slate-200 bg-white p-1.5 sm:grid-cols-2 xl:grid-cols-4">
         <button
           type="button"
           onClick={() => setSubTab('map')}
-          className={`flex min-h-[48px] items-center justify-center gap-2 rounded-xl px-4 text-sm font-bold transition-colors ${
+          className={`flex min-h-[48px] items-center justify-center gap-2 rounded-xl px-3 text-xs font-bold transition-colors sm:text-sm ${
             subTab === 'map'
               ? 'bg-[#1D4ED8] text-white shadow-sm'
               : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
@@ -225,7 +231,7 @@ export const VisibilityView: React.FC<VisibilityViewProps> = ({
         <button
           type="button"
           onClick={() => setSubTab('protection')}
-          className={`flex min-h-[48px] items-center justify-center gap-2 rounded-xl px-4 text-sm font-bold transition-colors ${
+          className={`flex min-h-[48px] items-center justify-center gap-2 rounded-xl px-3 text-xs font-bold transition-colors sm:text-sm ${
             subTab === 'protection'
               ? 'bg-[#1D4ED8] text-white shadow-sm'
               : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
@@ -238,7 +244,7 @@ export const VisibilityView: React.FC<VisibilityViewProps> = ({
         <button
           type="button"
           onClick={() => setSubTab('posts')}
-          className={`flex min-h-[48px] items-center justify-center gap-2 rounded-xl px-4 text-sm font-bold transition-colors ${
+          className={`flex min-h-[48px] items-center justify-center gap-2 rounded-xl px-3 text-xs font-bold transition-colors sm:text-sm ${
             subTab === 'posts'
               ? 'bg-[#1D4ED8] text-white shadow-sm'
               : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
@@ -246,6 +252,19 @@ export const VisibilityView: React.FC<VisibilityViewProps> = ({
         >
           <Camera className="h-4 w-4 shrink-0" />
           <span>3. Photos & Actualités Google</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setSubTab('ai-visibility')}
+          className={`flex min-h-[48px] items-center justify-center gap-2 rounded-xl px-3 text-xs font-bold transition-colors sm:text-sm ${
+            subTab === 'ai-visibility'
+              ? 'bg-[#1D4ED8] text-white shadow-sm'
+              : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+          }`}
+        >
+          <Bot className="h-4 w-4 shrink-0" />
+          <span>4. Visibilité dans les IA</span>
         </button>
       </div>
 
@@ -751,6 +770,15 @@ export const VisibilityView: React.FC<VisibilityViewProps> = ({
           profile={profile}
           trade={trade}
           onPostsSynced={onPostsSynced}
+        />
+      )}
+
+      {/* SOUS-ONGLET 4 : VISIBILITÉ DANS LES IA */}
+      {subTab === 'ai-visibility' && (
+        <AiVisibilityTab
+          profile={profile}
+          trade={trade}
+          onNavigateTab={onNavigateTab}
         />
       )}
     </div>

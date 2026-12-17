@@ -1,4 +1,5 @@
 import type {
+  AiVisibilityCheck,
   AuditSummary,
   AuthUser,
   AutomationSettings,
@@ -7,17 +8,23 @@ import type {
   BusinessReviewStatus,
   GooglePostDraft,
   GooglePostSource,
-  GooglePostStatus,
   GridSize,
   MessageQueueItem,
+  MiniSiteConfig,
+  PublicMiniSiteData,
   PublicReviewPageData,
   QrNfcSource,
   QrNfcStats,
+  QuoteLead,
+  QuoteLeadStatus,
   RadiusKm,
   ReviewChannel,
   ReviewCustomer,
   ReviewCustomerStatus,
   ReviewRequestRecord,
+  RoiEventType,
+  RoiSummary,
+  RoiTrafficSource,
   Trade,
   VisibilityScan,
   WeeklyMissionTemplate,
@@ -504,5 +511,129 @@ export async function updateGooglePostApi(
       body: JSON.stringify(updates),
     }
   );
+}
+
+// --- Étape 5 : Mini-Site Vitrine, ROI, Devis & Visibilité IA ---
+
+export async function fetchMiniSiteWorkspaceApi(businessId: string): Promise<{
+  site: MiniSiteConfig;
+  slug: string;
+  jsonLd: Record<string, unknown>;
+  llmsTxt: string;
+  roiSummary: RoiSummary;
+}> {
+  return apiRequest(`/api/minisite/${encodeURIComponent(businessId)}`);
+}
+
+export async function updateMiniSiteApi(
+  businessId: string,
+  updates: Partial<
+    Pick<
+      MiniSiteConfig,
+      | 'isPublished'
+      | 'themeStyle'
+      | 'primaryColor'
+      | 'headline'
+      | 'aboutText'
+      | 'services'
+      | 'serviceAreasText'
+      | 'gallery'
+      | 'faq'
+    >
+  >
+): Promise<{
+  site: MiniSiteConfig;
+  slug: string;
+  jsonLd: Record<string, unknown>;
+  llmsTxt: string;
+}> {
+  return apiRequest(`/api/minisite/${encodeURIComponent(businessId)}`, {
+    method: 'PUT',
+    body: JSON.stringify(updates),
+  });
+}
+
+export async function generateMiniSiteAiApi(businessId: string): Promise<{
+  site: MiniSiteConfig;
+  usedGemini: boolean;
+  jsonLd: Record<string, unknown>;
+  llmsTxt: string;
+}> {
+  return apiRequest(`/api/minisite/${encodeURIComponent(businessId)}/generate`, {
+    method: 'POST',
+  });
+}
+
+export async function fetchPublicMiniSiteApi(
+  slug: string,
+  preview = false
+): Promise<PublicMiniSiteData> {
+  const qs = preview ? '?preview=1' : '';
+  const res = await apiRequest<{ page: PublicMiniSiteData }>(
+    `/api/public/site/${encodeURIComponent(slug)}${qs}`
+  );
+  return res.page;
+}
+
+export async function trackPublicMiniSiteEventApi(
+  slug: string,
+  eventType: RoiEventType,
+  trafficSource: RoiTrafficSource
+): Promise<void> {
+  try {
+    await apiRequest(`/api/public/site/${encodeURIComponent(slug)}/track`, {
+      method: 'POST',
+      body: JSON.stringify({ eventType, trafficSource }),
+    });
+  } catch {
+    // Le suivi reste discret et non bloquant
+  }
+}
+
+export async function submitPublicQuoteLeadApi(
+  slug: string,
+  payload: {
+    clientName: string;
+    clientPhone: string;
+    description: string;
+    trafficSource: RoiTrafficSource;
+  }
+): Promise<{ lead: QuoteLead }> {
+  return apiRequest(`/api/public/site/${encodeURIComponent(slug)}/quote`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function fetchRoiSummaryApi(businessId: string): Promise<RoiSummary> {
+  return apiRequest(`/api/roi/${encodeURIComponent(businessId)}`);
+}
+
+export async function updateQuoteLeadStatusApi(
+  leadId: string,
+  status: QuoteLeadStatus
+): Promise<{ lead: QuoteLead; roiSummary: RoiSummary }> {
+  return apiRequest(`/api/roi/leads/${encodeURIComponent(leadId)}`, {
+    method: 'PATCH',
+    body: JSON.stringify({ status }),
+  });
+}
+
+export async function fetchAiVisibilityChecksApi(
+  businessId: string
+): Promise<AiVisibilityCheck[]> {
+  const res = await apiRequest<{ checks: AiVisibilityCheck[] }>(
+    `/api/ai-visibility/${encodeURIComponent(businessId)}`
+  );
+  return res.checks;
+}
+
+export async function runAiVisibilityCheckApi(businessId: string): Promise<{
+  check: AiVisibilityCheck;
+  checks: AiVisibilityCheck[];
+}> {
+  return apiRequest(`/api/ai-visibility/${encodeURIComponent(businessId)}/check`, {
+    method: 'POST',
+  });
 }
 

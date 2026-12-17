@@ -89,7 +89,119 @@ export interface VisibilityScan {
 }
 
 export type ReviewsSubTab = 'send' | 'qr' | 'csv' | 'replies' | 'automation';
-export type VisibilitySubTab = 'map' | 'protection' | 'posts';
+export type VisibilitySubTab = 'map' | 'protection' | 'posts' | 'ai-visibility';
+
+export type MiniSiteThemeStyle = 'artisan_pro' | 'atelier_moderne' | 'epure';
+
+export interface MiniSiteServiceItem {
+  id: string;
+  title: string;
+  description?: string;
+  priceHint?: string;
+}
+
+export interface MiniSiteFaqItem {
+  id: string;
+  question: string;
+  answer: string;
+}
+
+export interface MiniSiteGalleryItem {
+  id: string;
+  imageData: string;
+  caption?: string;
+}
+
+export interface MiniSiteConfig {
+  id: string;
+  businessId: string;
+  isPublished: boolean;
+  themeStyle: MiniSiteThemeStyle;
+  primaryColor: string;
+  headline: string;
+  aboutText: string;
+  services: MiniSiteServiceItem[];
+  serviceAreasText: string;
+  gallery: MiniSiteGalleryItem[];
+  faq: MiniSiteFaqItem[];
+  updatedAt: string;
+}
+
+export type RoiEventType = 'page_view' | 'call_click' | 'whatsapp_click' | 'quote_submit';
+export type RoiTrafficSource = 'mini_site' | 'google_utm' | 'qr';
+
+export interface RoiEventRecord {
+  id: string;
+  businessId: string;
+  eventType: RoiEventType;
+  trafficSource: RoiTrafficSource;
+  createdAt: string;
+}
+
+export type QuoteLeadStatus = 'new' | 'contacted';
+
+export interface QuoteLead {
+  id: string;
+  businessId: string;
+  clientName: string;
+  clientPhone: string;
+  description: string;
+  status: QuoteLeadStatus;
+  createdAt: string;
+}
+
+export interface RoiSummary {
+  monthViews: number;
+  callClicks: number;
+  whatsappClicks: number;
+  quoteCount: number;
+  totalContacts: number;
+  newLeadsCount: number;
+  leads: QuoteLead[];
+}
+
+export type AiEngineStatus = 'yes' | 'no' | 'improve';
+
+export interface AiVisibilityEngineResult {
+  engine: 'ChatGPT' | 'Gemini' | 'Perplexity';
+  status: AiEngineStatus;
+  statusLabel: string;
+  detail: string;
+  isSimulated: boolean;
+}
+
+export interface AiVisibilityQuestionResult {
+  question: string;
+  engines: AiVisibilityEngineResult[];
+}
+
+export interface AiVisibilityCheck {
+  id: string;
+  businessId: string;
+  questionsResults: AiVisibilityQuestionResult[];
+  scorePercent: number;
+  recommendations: string[];
+  isSimulated: boolean;
+  createdAt: string;
+}
+
+export interface PublicMiniSiteData {
+  businessId: string;
+  slug: string;
+  nomEntreprise: string;
+  tradeName: string;
+  zoneType: ZoneType;
+  ville: string;
+  adresse?: string;
+  telephone: string;
+  whatsappNumber?: string;
+  noteGoogle: number;
+  nombreAvis: number;
+  site: MiniSiteConfig;
+  reviews: BusinessReview[];
+  jsonLd: Record<string, unknown>;
+  llmsTxt: string;
+}
 
 export interface AutomationSettings {
   id: string;

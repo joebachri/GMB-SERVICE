@@ -6,16 +6,23 @@ import dotenv from 'dotenv';
 import { getTradeById, getTradeTemplates } from './src/data/trades.ts';
 import { analyzeBusinessHealth } from './src/lib/antiSuspension.ts';
 import { processMessageQueue } from './src/server/automationWorker.ts';
+import { runAiVisibilityCheck } from './src/server/aiVisibilityChecker.ts';
+import { generateMiniSiteWithAi } from './src/server/geminiMiniSite.ts';
 import { analyzePostOrGenerateWeeklyWithAi } from './src/server/geminiPosts.ts';
 import {
   addCustomTradeForUser,
   addReviewForBusiness,
+  buildMiniSiteJsonLd,
+  buildMiniSiteLlmsTxt,
   createBusinessForUser,
   createGooglePostDraft,
   createManualReviewRequest,
+  createQuoteLeadBySlug,
   findBusinessBySenderPhone,
   findBusinessRecordById,
+  findLeadBusinessId,
   findReviewRecord,
+  getAiVisibilityChecksForBusiness,
   getAutomationSettings,
   getBusinessesForUser,
   getBusinessForUser,
@@ -24,9 +31,12 @@ import {
   getGooglePostsForBusiness,
   getMessageQueueForBusiness,
   getMissionsForBusiness,
+  getOrCreateMiniSite,
+  getPublicMiniSiteBySlug,
   getPublicReviewPageBySlug,
   getReviewCustomersAndRequests,
   getReviewsForBusiness,
+  getRoiSummaryForBusiness,
   getVisibilityScansForBusiness,
   importCsvCustomersForBusiness,
   isDemoBusinessId,
@@ -34,8 +44,10 @@ import {
   processDailyCsvBatchForBusiness,
   publishReviewReplyOrStatus,
   recordPublicReviewEventBySlug,
+  recordRoiEventBySlug,
   registerUser,
   revokeSessionToken,
+  saveAiVisibilityCheck,
   saveReviewAiDraft,
   saveVisibilityScan,
   toggleMissionForBusiness,
@@ -43,6 +55,8 @@ import {
   updateBusinessForUser,
   updateDemoBusinessOverrides,
   updateGooglePostDraft,
+  updateMiniSiteConfig,
+  updateQuoteLeadStatus,
   updateReviewCustomerStatus,
   verifySessionToken,
 } from './src/server/store.ts';
@@ -56,9 +70,12 @@ import type {
   GooglePostStatus,
   GridSize,
   QrNfcSource,
+  QuoteLeadStatus,
   RadiusKm,
   ReviewChannel,
   ReviewCustomerStatus,
+  RoiEventType,
+  RoiTrafficSource,
   ZoneType,
 } from './src/types.ts';
 
@@ -84,6 +101,14 @@ function parseCookieValue(cookieHeader: string | undefined, name: string): strin
     }
   }
   return null;
+}
+
+function extractSessionToken(req: Request): string | null {
+  const authHeader = req.headers.authorization;
+  if (authHeader && authHeader.startsWith('Bearer ')) {
+    return authHeader.slice('Bearer '.length).trim();
+  }
+  return parseCookieValue(req.headers.cookie, SESSION_COOKIE);
 }
 
 function setSessionCookie(req: Request, res: Response, token: string): void {
@@ -1051,6 +1076,239 @@ async function createServer() {
       // Toujours accuser réception auprès de Meta
     }
     res.status(200).json({ received: true });
+  });
+
+  // --- Étape 5 : Mini-Site Vitrine, ROI, Devis, llms.txt & Visibilité IA ---
+
+  function getRequestBaseUrl(req: Request): string {
+    const appUrl = process.env['APP_URL']?.trim();
+    if (appUrl && appUrl !== 'MY_APP_URL') return appUrl;
+    const proto = req.headers['x-forwarded-proto'] || req.protocol || 'http';
+    const host = req.get('host') || `localhost:${PORT}`;
+    return `${String(proto).split(',')[0]}://${host}`;
+  }
+
+  app.get('/api/minisite/:businessId', (req: AuthenticatedRequest, res) => {
+    const businessId = String(req.params.businessId);
+    resolveBusinessAccess(req, res, businessId, (userId, business) => {
+      const customTrades = userId ? getCustomTradesForUser(userId) : [];
+      const trade = getTradeById(business.metierId, customTrades);
+      const site = getOrCreateMiniSite(business, userId);
+      const reviews = getReviewsForBusiness(business, userId);
+      const baseUrl = getRequestBaseUrl(req);
+      res.json({
+        site,
+        slug: business.slug || 'mon-entreprise',
+        jsonLd: buildMiniSiteJsonLd(business, trade, site, reviews, baseUrl),
+        llmsTxt: buildMiniSiteLlmsTxt(business, trade, site, baseUrl),
+        roiSummary: getRoiSummaryForBusiness(business.id),
+      });
+    });
+  });
+
+  app.put('/api/minisite/:businessId', (req: AuthenticatedRequest, res) => {
+    const businessId = String(req.params.businessId);
+    resolveBusinessAccess(req, res, businessId, (userId, business) => {
+      const body = req.body ?? {};
+      const site = updateMiniSiteConfig(business, userId, {
+        isPublished: typeof body.isPublished === 'boolean' ? body.isPublished : undefined,
+        themeStyle: body.themeStyle,
+        primaryColor: body.primaryColor,
+        headline: body.headline,
+        aboutText: body.aboutText,
+        services: body.services,
+        serviceAreasText: body.serviceAreasText,
+        gallery: body.gallery,
+        faq: body.faq,
+      });
+      const customTrades = userId ? getCustomTradesForUser(userId) : [];
+      const trade = getTradeById(business.metierId, customTrades);
+      const reviews = getReviewsForBusiness(business, userId);
+      const baseUrl = getRequestBaseUrl(req);
+      res.json({
+        site,
+        slug: business.slug || 'mon-entreprise',
+        jsonLd: buildMiniSiteJsonLd(business, trade, site, reviews, baseUrl),
+        llmsTxt: buildMiniSiteLlmsTxt(business, trade, site, baseUrl),
+      });
+    });
+  });
+
+  app.post('/api/minisite/:businessId/generate', (req: AuthenticatedRequest, res) => {
+    const businessId = String(req.params.businessId);
+    resolveBusinessAccess(req, res, businessId, async (userId, business) => {
+      const customTrades = userId ? getCustomTradesForUser(userId) : [];
+      const trade = getTradeById(business.metierId, customTrades);
+      const reviews = getReviewsForBusiness(business, userId);
+
+      try {
+        const generated = await generateMiniSiteWithAi({
+          profile: business,
+          trade,
+          reviews,
+        });
+        const site = updateMiniSiteConfig(business, userId, {
+          headline: generated.headline,
+          aboutText: generated.aboutText,
+          services: generated.services,
+          serviceAreasText: generated.serviceAreasText,
+          faq: generated.faq,
+        });
+        const baseUrl = getRequestBaseUrl(req);
+        res.json({
+          site,
+          usedGemini: generated.usedGemini,
+          jsonLd: buildMiniSiteJsonLd(business, trade, site, reviews, baseUrl),
+          llmsTxt: buildMiniSiteLlmsTxt(business, trade, site, baseUrl),
+        });
+      } catch (err) {
+        const msg =
+          err instanceof Error
+            ? err.message
+            : 'Erreur lors de la génération automatique du Mini-Site.';
+        res.status(502).json({ error: msg });
+      }
+    });
+  });
+
+  // Routes publiques du Mini-Site (/api/public/site/:slug & /site/:slug/llms.txt)
+  app.get('/site/:slug/llms.txt', (req, res) => {
+    const slug = String(req.params.slug);
+    const baseUrl = getRequestBaseUrl(req);
+    const data = getPublicMiniSiteBySlug(slug, baseUrl, { wantsPreview: false });
+    if (!data) {
+      res.status(404).type('text/plain; charset=utf-8').send('Mini-Site introuvable ou hors ligne.\n');
+      return;
+    }
+    res.status(200).type('text/plain; charset=utf-8').send(data.llmsTxt);
+  });
+
+  app.get('/api/public/site/:slug', (req, res) => {
+    const slug = String(req.params.slug);
+    const baseUrl = getRequestBaseUrl(req);
+    const token = extractSessionToken(req);
+    const authUser = token ? verifySessionToken(token) : null;
+
+    const data = getPublicMiniSiteBySlug(slug, baseUrl, {
+      wantsPreview: req.query.preview === '1',
+      viewerUserId: authUser?.id ?? null,
+    });
+    if (!data) {
+      res.status(404).json({ error: 'Mini-Site introuvable ou temporairement hors ligne.' });
+      return;
+    }
+    res.json({ page: data });
+  });
+
+  app.post('/api/public/site/:slug/track', (req, res) => {
+    const slug = String(req.params.slug);
+    const { eventType, trafficSource } = req.body ?? {};
+    const validTypes: RoiEventType[] = ['page_view', 'call_click', 'whatsapp_click', 'quote_submit'];
+    const validSources: RoiTrafficSource[] = ['mini_site', 'google_utm', 'qr'];
+
+    const safeType: RoiEventType = validTypes.includes(eventType) ? eventType : 'page_view';
+    const safeSource: RoiTrafficSource = validSources.includes(trafficSource)
+      ? trafficSource
+      : 'mini_site';
+
+    const event = recordRoiEventBySlug(slug, safeType, safeSource);
+    if (!event) {
+      res.status(404).json({ error: 'Mini-Site introuvable.' });
+      return;
+    }
+    res.status(201).json({ event });
+  });
+
+  app.post('/api/public/site/:slug/quote', (req, res) => {
+    const slug = String(req.params.slug);
+    const { clientName, clientPhone, description, trafficSource } = req.body ?? {};
+    if (
+      typeof clientName !== 'string' ||
+      clientName.trim().length < 2 ||
+      typeof clientPhone !== 'string' ||
+      clientPhone.trim().length < 6
+    ) {
+      res.status(400).json({ error: 'Veuillez indiquer votre nom et votre numéro de téléphone.' });
+      return;
+    }
+
+    const validSources: RoiTrafficSource[] = ['mini_site', 'google_utm', 'qr'];
+    const safeSource: RoiTrafficSource = validSources.includes(trafficSource)
+      ? trafficSource
+      : 'mini_site';
+
+    const created = createQuoteLeadBySlug(slug, {
+      clientName,
+      clientPhone,
+      description: typeof description === 'string' ? description : '',
+      trafficSource: safeSource,
+    });
+    if (!created) {
+      res.status(404).json({ error: 'Mini-Site introuvable.' });
+      return;
+    }
+    res.status(201).json(created);
+  });
+
+  // Routes ROI & Devis (protégées)
+  app.get('/api/roi/:businessId', (req: AuthenticatedRequest, res) => {
+    const businessId = String(req.params.businessId);
+    resolveBusinessAccess(req, res, businessId, () => {
+      res.json(getRoiSummaryForBusiness(businessId));
+    });
+  });
+
+  app.patch('/api/roi/leads/:leadId', (req: AuthenticatedRequest, res) => {
+    const leadId = String(req.params.leadId);
+    const { status } = req.body ?? {};
+    const validStatuses: QuoteLeadStatus[] = ['new', 'contacted'];
+    if (!validStatuses.includes(status)) {
+      res.status(400).json({ error: 'Statut de demande invalide.' });
+      return;
+    }
+
+    const businessId = findLeadBusinessId(leadId);
+    if (!businessId) {
+      res.status(404).json({ error: 'Demande de devis introuvable.' });
+      return;
+    }
+
+    resolveBusinessAccess(req, res, businessId, () => {
+      const updated = updateQuoteLeadStatus(businessId, leadId, status);
+      if (!updated) {
+        res.status(404).json({ error: 'Demande de devis introuvable.' });
+        return;
+      }
+      res.json({
+        lead: updated,
+        roiSummary: getRoiSummaryForBusiness(businessId),
+      });
+    });
+  });
+
+  // Routes Visibilité dans les IA (ChatGPT, Gemini, Perplexity)
+  app.get('/api/ai-visibility/:businessId', (req: AuthenticatedRequest, res) => {
+    const businessId = String(req.params.businessId);
+    resolveBusinessAccess(req, res, businessId, () => {
+      res.json({ checks: getAiVisibilityChecksForBusiness(businessId) });
+    });
+  });
+
+  app.post('/api/ai-visibility/:businessId/check', (req: AuthenticatedRequest, res) => {
+    const businessId = String(req.params.businessId);
+    resolveBusinessAccess(req, res, businessId, async (userId, business) => {
+      const customTrades = userId ? getCustomTradesForUser(userId) : [];
+      const trade = getTradeById(business.metierId, customTrades);
+      const site = getOrCreateMiniSite(business, userId);
+
+      const check = await runAiVisibilityCheck({
+        profile: business,
+        trade,
+        site,
+      });
+      const checks = saveAiVisibilityCheck(business.id, check);
+      res.status(201).json({ check, checks });
+    });
   });
 
   const isProduction = process.env.NODE_ENV === 'production';

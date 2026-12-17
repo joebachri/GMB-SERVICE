@@ -18,6 +18,7 @@ import { AuthScreen } from './components/AuthScreen';
 import { HomeView } from './components/HomeView';
 import { MiniSiteView } from './components/MiniSiteView';
 import { OnboardingWizard } from './components/OnboardingWizard';
+import { PublicMiniSitePage } from './components/PublicMiniSitePage';
 import { PublicReviewPage } from './components/PublicReviewPage';
 import { ReviewsView } from './components/ReviewsView';
 import { VisibilityView } from './components/VisibilityView';
@@ -30,6 +31,7 @@ import {
   fetchCustomTrades,
   fetchGooglePostsApi,
   fetchReviewsListApi,
+  fetchRoiSummaryApi,
   logoutAccount,
   patchBusiness,
   patchMissionStatus,
@@ -46,6 +48,8 @@ import {
   GooglePostDraft,
   QrNfcSource,
   ReviewsSubTab,
+  RoiSummary,
+  RoiTrafficSource,
   Trade,
   VisibilityScan,
   VisibilitySubTab,
@@ -127,11 +131,36 @@ function parsePublicRouteFromLocation(): { slug: string; source: QrNfcSource } |
   };
 }
 
+function parsePublicMiniSiteFromLocation(): {
+  slug: string;
+  trafficSource: RoiTrafficSource;
+  preview: boolean;
+} | null {
+  if (typeof window === 'undefined') return null;
+  const match = window.location.pathname.match(/^\/site\/([^/]+)\/?$/);
+  if (!match) return null;
+  const params = new URLSearchParams(window.location.search);
+  const utmSource = params.get('utm_source');
+  const srcParam = params.get('src');
+  const trafficSource: RoiTrafficSource =
+    utmSource === 'google' ? 'google_utm' : srcParam === 'qr' ? 'qr' : 'mini_site';
+  return {
+    slug: decodeURIComponent(match[1]),
+    trafficSource,
+    preview: params.get('preview') === '1',
+  };
+}
+
 export default function App() {
   const [publicRoute, setPublicRoute] = useState<{
     slug: string;
     source: QrNfcSource;
   } | null>(() => parsePublicRouteFromLocation());
+  const [publicMiniSiteRoute, setPublicMiniSiteRoute] = useState<{
+    slug: string;
+    trafficSource: RoiTrafficSource;
+    preview: boolean;
+  } | null>(() => parsePublicMiniSiteFromLocation());
   const [isBooting, setIsBooting] = useState(true);
   const [currentUser, setCurrentUser] = useState<AuthUser | null>(null);
   const [isDemoMode, setIsDemoMode] = useState(false);
@@ -154,10 +183,12 @@ export default function App() {
   const [postsByBusiness, setPostsByBusiness] = useState<Record<string, GooglePostDraft[]>>(
     {}
   );
+  const [roiByBusiness, setRoiByBusiness] = useState<Record<string, RoiSummary>>({});
 
   useEffect(() => {
     const onPopState = () => {
       setPublicRoute(parsePublicRouteFromLocation());
+      setPublicMiniSiteRoute(parsePublicMiniSiteFromLocation());
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
@@ -235,9 +266,10 @@ export default function App() {
     let mounted = true;
     (async () => {
       try {
-        const [reviewsList, postsList] = await Promise.all([
+        const [reviewsList, postsList, roiSummary] = await Promise.all([
           fetchReviewsListApi(resolvedActiveBusinessId),
           fetchGooglePostsApi(resolvedActiveBusinessId),
+          fetchRoiSummaryApi(resolvedActiveBusinessId),
         ]);
         if (!mounted) return;
         setReviewsByBusiness((prev) => ({
@@ -247,6 +279,10 @@ export default function App() {
         setPostsByBusiness((prev) => ({
           ...prev,
           [resolvedActiveBusinessId]: postsList,
+        }));
+        setRoiByBusiness((prev) => ({
+          ...prev,
+          [resolvedActiveBusinessId]: roiSummary,
         }));
       } catch {
         // Ignore si hors ligne ou en cours d'initialisation
@@ -299,6 +335,51 @@ export default function App() {
     }
     setPublicRoute(null);
   };
+
+  const handleOpenPublicMiniSite = (slug: string) => {
+    const targetPath = `/site/${encodeURIComponent(slug)}?preview=1`;
+    try {
+      window.history.pushState({}, '', targetPath);
+    } catch {
+      // Ignorer
+    }
+    setPublicMiniSiteRoute({
+      slug,
+      trafficSource: 'mini_site',
+      preview: true,
+    });
+  };
+
+  const handleClosePublicMiniSite = () => {
+    try {
+      window.history.pushState({}, '', '/');
+    } catch {
+      // Ignorer
+    }
+    setPublicMiniSiteRoute(null);
+    if (resolvedActiveBusinessId) {
+      void fetchRoiSummaryApi(resolvedActiveBusinessId)
+        .then((roiSummary) =>
+          setRoiByBusiness((prev) => ({
+            ...prev,
+            [resolvedActiveBusinessId]: roiSummary,
+          }))
+        )
+        .catch(() => {});
+    }
+  };
+
+  // Route publique /site/:slug accessible sans connexion
+  if (publicMiniSiteRoute) {
+    return (
+      <PublicMiniSitePage
+        slug={publicMiniSiteRoute.slug}
+        trafficSource={publicMiniSiteRoute.trafficSource}
+        previewMode={publicMiniSiteRoute.preview}
+        onBackToApp={currentUser || isDemoMode ? handleClosePublicMiniSite : undefined}
+      />
+    );
+  }
 
   // Route publique /r/:slug accessible sans connexion
   if (publicRoute) {
@@ -672,6 +753,7 @@ export default function App() {
                   latestScan={(scansByBusiness[activeProfile.id] ?? [])[0] ?? null}
                   pendingReviewsCount={pendingReviewsCount}
                   hasWeeklyPost={hasWeeklyPost}
+                  roiSummary={roiByBusiness[activeProfile.id] ?? null}
                   isDemoMode={isDemoMode}
                   activeDemoId={activeDemoId}
                   onSwitchDemo={setActiveDemoId}
@@ -685,6 +767,7 @@ export default function App() {
                     setVisibilitySubTab(subTab);
                     setActiveTab('visibilite');
                   }}
+                  onOpenPublicMiniSite={handleOpenPublicMiniSite}
                   onNavigate={setActiveTab}
                 />
               );
@@ -728,12 +811,23 @@ export default function App() {
                     [activeProfile.id]: nextPosts,
                   }))
                 }
+                onNavigateTab={(tab, subTab) => {
+                  if (tab === 'avis' && subTab) setReviewsSubTab(subTab);
+                  setActiveTab(tab);
+                }}
               />
             )}
             {activeTab === 'mini-site' && (
               <MiniSiteView
                 profile={activeProfile}
                 customTrades={customTrades}
+                onOpenPublicMiniSite={handleOpenPublicMiniSite}
+                onRoiSynced={(summary) =>
+                  setRoiByBusiness((prev) => ({
+                    ...prev,
+                    [activeProfile.id]: summary,
+                  }))
+                }
               />
             )}
             {activeTab === 'compte' && (
