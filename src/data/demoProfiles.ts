@@ -1,4 +1,4 @@
-import { BusinessProfile, DemoProfileId } from '../types';
+import type { BusinessProfile, DemoProfileId } from '../types.ts';
 
 export const DEMO_PROFILES: Record<DemoProfileId, BusinessProfile> = {
   'atlas-menuiserie': {

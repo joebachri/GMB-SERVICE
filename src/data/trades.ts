@@ -1,4 +1,4 @@
-import { Trade, TradeTemplates } from '../types';
+import type { Trade, TradeTemplates } from '../types.ts';
 
 export const TRADE_CATEGORIES: string[] = [
   'Gros œuvre & Bâtiment',

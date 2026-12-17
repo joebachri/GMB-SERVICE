@@ -1,4 +1,4 @@
-import { AntiSuspensionAlert, AuditSummary, Trade } from '../types.ts';
+import type { AntiSuspensionAlert, AuditSummary, Trade } from '../types.ts';
 
 export interface AnalyzeBusinessInput {
   name: string;
