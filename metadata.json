@@ -1,0 +1,6 @@
+{
+  "name": "ArtisanPro Local",
+  "description": "L'outil simple pour les artisans et commerçants locaux : obtenez plus d'avis Google, suivez vos missions de visibilité et partagez votre mini-site.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

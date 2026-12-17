@@ -1,0 +1,574 @@
+import React, { useMemo, useState } from 'react';
+import {
+  Building2,
+  Check,
+  Download,
+  LogOut,
+  Plus,
+  Search,
+  Share,
+  Smartphone,
+  Store,
+  Truck,
+  UserPlus,
+  X,
+} from 'lucide-react';
+import {
+  getTradeById,
+  getZoneLabel,
+  TRADE_CATEGORIES,
+  TRADES,
+} from '../data/trades';
+import { usePWAInstall } from '../hooks/usePWAInstall';
+import { AuthUser, BusinessProfile, Trade, ZoneType } from '../types';
+
+interface AccountViewProps {
+  profile: BusinessProfile;
+  customTrades: Trade[];
+  currentUser: AuthUser | null;
+  isDemoMode: boolean;
+  onUpdateProfile: (updates: Partial<BusinessProfile>) => void;
+  onAddCustomTrade: (trade: {
+    name: string;
+    category: string;
+    zoneType: ZoneType;
+  }) => Promise<void> | void;
+  onLogout: () => void;
+  onExitDemoToAuth: () => void;
+}
+
+function normalizeSearch(value: string): string {
+  return value
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+}
+
+export const AccountView: React.FC<AccountViewProps> = ({
+  profile,
+  customTrades,
+  currentUser,
+  isDemoMode,
+  onUpdateProfile,
+  onAddCustomTrade,
+  onLogout,
+  onExitDemoToAuth,
+}) => {
+  const [savedNotice, setSavedNotice] = useState(false);
+  const [showIOSGuide, setShowIOSGuide] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [selectedCategory, setSelectedCategory] = useState<string>('all');
+
+  const [showCustomForm, setShowCustomForm] = useState(false);
+  const [customName, setCustomName] = useState('');
+  const [customCategory, setCustomCategory] = useState<string>(TRADE_CATEGORIES[0]);
+  const [customZoneType, setCustomZoneType] = useState<ZoneType>('service_area');
+  const [customAddedName, setCustomAddedName] = useState<string | null>(null);
+
+  const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
+
+  const allTrades = useMemo(() => [...customTrades, ...TRADES], [customTrades]);
+  const currentTrade = getTradeById(profile.metierId, customTrades);
+
+  const filteredTrades = useMemo(() => {
+    const q = normalizeSearch(searchQuery.trim());
+    return allTrades.filter((trade) => {
+      const matchesCategory =
+        selectedCategory === 'all' ||
+        (selectedCategory === '__custom__'
+          ? Boolean(trade.isCustom)
+          : trade.category === selectedCategory);
+      if (!matchesCategory) return false;
+      if (!q) return true;
+      return (
+        normalizeSearch(trade.name).includes(q) ||
+        normalizeSearch(trade.category).includes(q)
+      );
+    });
+  }, [allTrades, searchQuery, selectedCategory]);
+
+  const handleFieldChange = (
+    field: keyof BusinessProfile,
+    value: string | boolean
+  ) => {
+    onUpdateProfile({ [field]: value });
+  };
+
+  const handleSaveFeedback = (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavedNotice(true);
+    setTimeout(() => setSavedNotice(false), 2600);
+  };
+
+  const handleCreateCustomTrade = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = customName.trim();
+    if (!trimmed) return;
+
+    await onAddCustomTrade({
+      name: trimmed,
+      category: customCategory,
+      zoneType: customZoneType,
+    });
+    setCustomName('');
+    setShowCustomForm(false);
+    setSearchQuery('');
+    setSelectedCategory('all');
+    setCustomAddedName(trimmed);
+    setTimeout(() => setCustomAddedName(null), 3500);
+  };
+
+  return (
+    <div className="space-y-6">
+      {/* Statut du compte / Session */}
+      <section className="flex flex-col justify-between gap-4 rounded-2xl border border-slate-200 bg-white p-5 sm:flex-row sm:items-center sm:p-6">
+        <div>
+          <p className="text-xs font-semibold text-slate-500">
+            {isDemoMode ? 'Mode Aperçu Démo actif' : 'Compte professionnel connecté'}
+          </p>
+          <p className="mt-0.5 text-base font-bold text-slate-900">
+            {isDemoMode
+              ? 'Aperçu instantané sans compte'
+              : `${currentUser?.fullName || 'Professionnel'} · ${currentUser?.email || ''}`}
+          </p>
+        </div>
+        {isDemoMode ? (
+          <button
+            type="button"
+            onClick={onExitDemoToAuth}
+            className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl bg-[#1D4ED8] px-4 text-sm font-semibold text-white hover:bg-blue-800"
+          >
+            <UserPlus className="h-4 w-4" />
+            Créer mon compte et ma fiche
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={onLogout}
+            className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white px-4 text-sm font-semibold text-slate-700 hover:bg-slate-50"
+          >
+            <LogOut className="h-4 w-4" />
+            Se déconnecter
+          </button>
+        )}
+      </section>
+
+      {/* Coordonnées générales */}
+      <section className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-6">
+        <div className="border-b border-slate-100 pb-4">
+          <h2 className="text-xl font-bold text-slate-900">Mon Compte Entreprise</h2>
+          <p className="mt-1 text-sm text-slate-600">
+            Modifiez vos informations : les missions, votre Score de Santé et la vérification anti-suspension se mettent à jour automatiquement.
+          </p>
+        </div>
+
+        <form onSubmit={handleSaveFeedback} className="mt-5 space-y-5">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <div>
+              <label
+                htmlFor="nom-entreprise"
+                className="mb-1.5 block text-sm font-semibold text-slate-700"
+              >
+                Nom de l’entreprise
+              </label>
+              <input
+                id="nom-entreprise"
+                type="text"
+                value={profile.nomEntreprise}
+                onChange={(e) => handleFieldChange('nomEntreprise', e.target.value)}
+                className="min-h-[48px] w-full rounded-xl border border-slate-300 px-3.5 text-base text-slate-900 focus:border-[#1D4ED8] focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="telephone-pro"
+                className="mb-1.5 block text-sm font-semibold text-slate-700"
+              >
+                Téléphone / WhatsApp
+              </label>
+              <input
+                id="telephone-pro"
+                type="tel"
+                value={profile.telephone}
+                onChange={(e) => handleFieldChange('telephone', e.target.value)}
+                className="min-h-[48px] w-full rounded-xl border border-slate-300 px-3.5 text-base text-slate-900 focus:border-[#1D4ED8] focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="ville-zone"
+                className="mb-1.5 block text-sm font-semibold text-slate-700"
+              >
+                {currentTrade.zoneType === 'storefront'
+                  ? 'Ville du local / salon'
+                  : 'Ville et zone d’intervention'}
+              </label>
+              <input
+                id="ville-zone"
+                type="text"
+                value={profile.ville}
+                onChange={(e) => handleFieldChange('ville', e.target.value)}
+                className="min-h-[48px] w-full rounded-xl border border-slate-300 px-3.5 text-base text-slate-900 focus:border-[#1D4ED8] focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="adresse-pro"
+                className="mb-1.5 block text-sm font-semibold text-slate-700"
+              >
+                Adresse du local (laisser vide si itinérant)
+              </label>
+              <input
+                id="adresse-pro"
+                type="text"
+                value={profile.adresse || ''}
+                onChange={(e) => handleFieldChange('adresse', e.target.value)}
+                placeholder="Ex. 18 rue des Remparts"
+                className="min-h-[48px] w-full rounded-xl border border-slate-300 px-3.5 text-base text-slate-900 focus:border-[#1D4ED8] focus:outline-none"
+              />
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-slate-200 bg-[#F8FAFC] p-4">
+            <label className="flex min-h-[40px] cursor-pointer items-center gap-3">
+              <input
+                type="checkbox"
+                checked={Boolean(profile.hasNoWebsite)}
+                onChange={(e) => handleFieldChange('hasNoWebsite', e.target.checked)}
+                className="h-5 w-5 rounded border-slate-300 text-[#1D4ED8] focus:ring-[#1D4ED8]"
+              />
+              <span className="text-sm font-semibold text-slate-800">
+                Je n’ai pas encore de site web (utiliser mon Mini-Site Business Pro Local)
+              </span>
+            </label>
+
+            {!profile.hasNoWebsite && (
+              <div className="mt-3">
+                <label
+                  htmlFor="site-web-pro"
+                  className="mb-1 block text-xs font-semibold text-slate-600"
+                >
+                  URL de votre site web
+                </label>
+                <input
+                  id="site-web-pro"
+                  type="url"
+                  value={profile.websiteUrl || ''}
+                  onChange={(e) => handleFieldChange('websiteUrl', e.target.value)}
+                  placeholder="https://www.monentreprise.fr"
+                  className="min-h-[46px] w-full rounded-xl border border-slate-300 bg-white px-3.5 text-sm text-slate-900 focus:border-[#1D4ED8] focus:outline-none"
+                />
+              </div>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <button
+              type="submit"
+              className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-xl bg-[#1D4ED8] px-6 text-sm font-semibold text-white transition-colors hover:bg-blue-800"
+            >
+              Enregistrer les informations
+            </button>
+
+            {savedNotice && (
+              <span className="inline-flex items-center gap-1.5 text-sm font-semibold text-[#16A34A]">
+                <Check className="h-4 w-4" />
+                Modifications enregistrées
+              </span>
+            )}
+          </div>
+        </form>
+      </section>
+
+      {/* Sélecteur de métier avec recherche instantanée + filtre + création personnalisée */}
+      <section className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-6">
+        <div className="flex flex-col gap-3 border-b border-slate-100 pb-4 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <h3 className="text-lg font-bold text-slate-900">
+              Votre métier ({allTrades.length} métiers disponibles)
+            </h3>
+            <p className="mt-0.5 text-sm text-slate-600">
+              Métier actif :{' '}
+              <strong className="font-semibold text-slate-900">{currentTrade.name}</strong>{' '}
+              <span aria-hidden="true">·</span> {getZoneLabel(currentTrade.zoneType)}
+            </p>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setShowCustomForm((prev) => !prev)}
+            className="inline-flex min-h-[44px] shrink-0 items-center justify-center gap-2 rounded-xl border border-[#1D4ED8] bg-blue-50 px-4 text-sm font-semibold text-[#1D4ED8] transition-colors hover:bg-blue-100"
+          >
+            {showCustomForm ? <X className="h-4 w-4" /> : <Plus className="h-4 w-4" />}
+            {showCustomForm ? 'Fermer' : '+ Ajouter un métier personnalisé'}
+          </button>
+        </div>
+
+        {/* Formulaire d'ajout de métier personnalisé */}
+        {showCustomForm && (
+          <form
+            onSubmit={handleCreateCustomTrade}
+            className="mt-4 space-y-4 rounded-2xl border border-blue-200 bg-[#F8FAFC] p-4 sm:p-5"
+          >
+            <p className="text-sm font-bold text-slate-900">
+              Créer un métier personnalisé
+            </p>
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <div>
+                <label className="mb-1.5 block text-xs font-semibold text-slate-700">
+                  Nom du métier
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={customName}
+                  onChange={(e) => setCustomName(e.target.value)}
+                  placeholder="Ex. Poseur de vérandas"
+                  className="min-h-[46px] w-full rounded-xl border border-slate-300 bg-white px-3.5 text-sm text-slate-900 focus:border-[#1D4ED8] focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1.5 block text-xs font-semibold text-slate-700">
+                  Catégorie
+                </label>
+                <select
+                  value={customCategory}
+                  onChange={(e) => setCustomCategory(e.target.value)}
+                  className="min-h-[46px] w-full rounded-xl border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-[#1D4ED8] focus:outline-none"
+                >
+                  {TRADE_CATEGORIES.map((cat) => (
+                    <option key={cat} value={cat}>
+                      {cat}
+                    </option>
+                  ))}
+                  <option value="Autre service local">Autre service local</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="mb-1.5 block text-xs font-semibold text-slate-700">
+                  Mode d’activité
+                </label>
+                <select
+                  value={customZoneType}
+                  onChange={(e) => setCustomZoneType(e.target.value as ZoneType)}
+                  className="min-h-[46px] w-full rounded-xl border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-[#1D4ED8] focus:outline-none"
+                >
+                  <option value="service_area">Chez le client (déplacement)</option>
+                  <option value="storefront">Adresse fixe (atelier / salon)</option>
+                  <option value="hybrid">Hybride (atelier + déplacements)</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap gap-2.5">
+              <button
+                type="submit"
+                className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-[#1D4ED8] px-5 text-sm font-semibold text-white hover:bg-blue-800"
+              >
+                <Check className="h-4 w-4" />
+                Ajouter et activer ce métier
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowCustomForm(false)}
+                className="inline-flex min-h-[44px] items-center rounded-xl border border-slate-300 bg-white px-4 text-sm font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                Annuler
+              </button>
+            </div>
+          </form>
+        )}
+
+        {customAddedName && (
+          <div className="mt-4 flex items-center gap-2 rounded-xl border border-green-200 bg-green-50 px-4 py-3 text-sm font-semibold text-[#16A34A]">
+            <Check className="h-4 w-4 shrink-0" />
+            <span>
+              Le métier « {customAddedName} » a été ajouté et sélectionné : vos missions d’Accueil ont été mises à jour.
+            </span>
+          </div>
+        )}
+
+        <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-12">
+          <div className="relative sm:col-span-7">
+            <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+            <input
+              type="search"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Rechercher un métier (ex. Électricien, Coutelier, Barbier...)"
+              className="min-h-[48px] w-full rounded-xl border border-slate-300 pl-10 pr-4 text-sm text-slate-900 focus:border-[#1D4ED8] focus:outline-none"
+            />
+          </div>
+
+          <div className="sm:col-span-5">
+            <select
+              aria-label="Filtrer par catégorie"
+              value={selectedCategory}
+              onChange={(e) => setSelectedCategory(e.target.value)}
+              className="min-h-[48px] w-full rounded-xl border border-slate-300 bg-white px-3.5 text-sm text-slate-900 focus:border-[#1D4ED8] focus:outline-none"
+            >
+              <option value="all">Toutes les catégories ({allTrades.length})</option>
+              {customTrades.length > 0 && (
+                <option value="__custom__">
+                  Métiers personnalisés ({customTrades.length})
+                </option>
+              )}
+              {TRADE_CATEGORIES.map((cat) => (
+                <option key={cat} value={cat}>
+                  {cat}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        <div className="mt-4 max-h-80 overflow-y-auto rounded-xl border border-slate-200 divide-y divide-slate-100">
+          {filteredTrades.length === 0 ? (
+            <div className="p-6 text-center">
+              <p className="text-sm font-medium text-slate-700">
+                Aucun métier ne correspond à « {searchQuery} ».
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  setCustomName(searchQuery.trim());
+                  setShowCustomForm(true);
+                }}
+                className="mt-3 inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-[#1D4ED8] px-4 text-sm font-semibold text-white hover:bg-blue-800"
+              >
+                <Plus className="h-4 w-4" />
+                Créer « {searchQuery.trim() || 'un métier personnalisé'} »
+              </button>
+            </div>
+          ) : (
+            filteredTrades.map((trade) => {
+              const isSelected = trade.id === currentTrade.id;
+              return (
+                <button
+                  key={trade.id}
+                  type="button"
+                  onClick={() => handleFieldChange('metierId', trade.id)}
+                  className={`flex min-h-[54px] w-full items-center justify-between gap-3 px-4 py-3 text-left transition-colors ${
+                    isSelected ? 'bg-blue-50/80' : 'bg-white hover:bg-slate-50'
+                  }`}
+                >
+                  <div className="flex min-w-0 items-center gap-3">
+                    <span
+                      className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg ${
+                        isSelected
+                          ? 'bg-[#1D4ED8] text-white'
+                          : 'bg-slate-100 text-slate-500'
+                      }`}
+                    >
+                      {trade.zoneType === 'service_area' && <Truck className="h-4 w-4" />}
+                      {trade.zoneType === 'storefront' && <Store className="h-4 w-4" />}
+                      {trade.zoneType === 'hybrid' && <Building2 className="h-4 w-4" />}
+                    </span>
+                    <div className="min-w-0">
+                      <p
+                        className={`truncate text-sm font-bold ${
+                          isSelected ? 'text-[#1D4ED8]' : 'text-slate-900'
+                        }`}
+                      >
+                        {trade.name}
+                        {trade.isCustom ? ' · Personnalisé' : ''}
+                      </p>
+                      <p className="truncate text-xs text-slate-500">
+                        {trade.category} · {getZoneLabel(trade.zoneType)}
+                      </p>
+                    </div>
+                  </div>
+
+                  {isSelected && (
+                    <span className="inline-flex shrink-0 items-center gap-1 text-xs font-bold text-[#1D4ED8]">
+                      <Check className="h-4 w-4" />
+                      Actif
+                    </span>
+                  )}
+                </button>
+              );
+            })
+          )}
+        </div>
+      </section>
+
+      {/* Section installation sur téléphone (PWA) */}
+      <section className="flex flex-col justify-between gap-4 rounded-2xl border border-slate-200 bg-white p-5 sm:flex-row sm:items-center sm:p-6">
+        <div className="flex items-start gap-3.5">
+          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-blue-50 text-[#1D4ED8]">
+            <Smartphone className="h-5 w-5" />
+          </div>
+          <div>
+            <h3 className="text-base font-bold text-slate-900">
+              Ajouter sur l’écran d’accueil
+            </h3>
+            <p className="mt-0.5 text-sm text-slate-600">
+              {isInstalled
+                ? 'Business Pro Local est déjà installé sur cet appareil.'
+                : 'Ouvrez Business Pro Local en un geste entre deux interventions ou deux clients.'}
+            </p>
+          </div>
+        </div>
+
+        {!isInstalled && (
+          <div className="shrink-0">
+            {isInstallable ? (
+              <button
+                type="button"
+                onClick={install}
+                className="inline-flex min-h-[46px] items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 text-sm font-semibold text-slate-900 hover:bg-slate-50"
+              >
+                <Download className="h-4 w-4 text-[#1D4ED8]" />
+                Installer l’application
+              </button>
+            ) : isIOS ? (
+              <button
+                type="button"
+                onClick={() => setShowIOSGuide(true)}
+                className="inline-flex min-h-[46px] items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 text-sm font-semibold text-slate-900 hover:bg-slate-50"
+              >
+                <Share className="h-4 w-4 text-[#1D4ED8]" />
+                Ajouter sur iPhone / iPad
+              </button>
+            ) : (
+              <span className="text-xs font-medium text-slate-500">
+                Compatible ajout écran d’accueil
+              </span>
+            )}
+          </div>
+        )}
+      </section>
+
+      {showIOSGuide && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="w-full max-w-sm rounded-2xl border border-slate-200 bg-white p-6 shadow-xl">
+            <h4 className="text-lg font-bold text-slate-900">
+              Installer sur iPhone / iPad
+            </h4>
+            <ol className="mt-3 space-y-2 text-sm text-slate-700">
+              <li>1. Touchez le bouton <strong>Partager</strong> en bas de Safari.</li>
+              <li>2. Faites défiler et touchez <strong>Sur l’écran d’accueil</strong>.</li>
+            </ol>
+            <button
+              type="button"
+              onClick={() => setShowIOSGuide(false)}
+              className="mt-5 flex min-h-[44px] w-full items-center justify-center rounded-xl bg-[#1D4ED8] text-sm font-semibold text-white"
+            >
+              Compris
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
