@@ -42,6 +42,11 @@ import {
   importCsvCustomersForBusiness,
   isDemoBusinessId,
   loginUser,
+  activateSubscriptionPlan,
+  checkQuotaAvailability,
+  getBillingPortalPreview,
+  getBillingStatusForBusiness,
+  incrementUsageCounter,
   processDailyCsvBatchForBusiness,
   publishReviewReplyOrStatus,
   recordPublicReviewEventBySlug,
@@ -59,12 +64,15 @@ import {
   updateMiniSiteConfig,
   updateQuoteLeadStatus,
   updateReviewCustomerStatus,
+  updateSubscriptionFromStripeWebhook,
   verifySessionToken,
 } from './src/server/store.ts';
 import { generateReviewReplyDraft } from './src/server/geminiReplies.ts';
 import { executeVisibilityScan } from './src/server/visibility.ts';
 import type {
   AuthUser,
+  BillingCurrency,
+  BillingCycle,
   BusinessProfile,
   BusinessReviewStatus,
   GooglePostSource,
@@ -77,6 +85,7 @@ import type {
   ReviewCustomerStatus,
   RoiEventType,
   RoiTrafficSource,
+  SubscriptionPlan,
   ZoneType,
 } from './src/types.ts';
 
@@ -218,7 +227,14 @@ function resolveBusinessAccess(
 async function createServer() {
   const app = express();
   app.set('trust proxy', 1);
-  app.use(express.json({ limit: '5mb' }));
+  app.use(
+    express.json({
+      limit: '5mb',
+      verify: (req, _res, buf) => {
+        (req as Request & { rawBody?: Buffer }).rawBody = buf;
+      },
+    })
+  );
 
   // Route de test de santé
   app.get('/api/health', (_req, res) => {
@@ -572,6 +588,18 @@ async function createServer() {
       userId: string | null,
       business: ReturnType<typeof getDemoBusinessProfile>
     ) => {
+      const quota = checkQuotaAvailability(business.id, 'geogrid', 1);
+      if (!quota.allowed) {
+        res.status(402).json({
+          error: quota.message,
+          quotaExceeded: true,
+          quotaType: 'geogrid',
+          used: quota.used,
+          limit: quota.limit,
+        });
+        return;
+      }
+
       const customTrades = userId ? getCustomTradesForUser(userId) : [];
       const trade = getTradeById(business.metierId, customTrades);
       const existingScans = getVisibilityScansForBusiness(business.id);
@@ -586,6 +614,7 @@ async function createServer() {
       });
 
       const saved = saveVisibilityScan(userId, business.id, scan);
+      incrementUsageCounter(business.id, 'geogridScansUsed', 1);
       res.status(201).json({
         scan,
         scans: saved.scans,
@@ -646,6 +675,18 @@ async function createServer() {
     const safeChannel: ReviewChannel = validChannels.includes(channel) ? channel : 'whatsapp';
 
     resolveBusinessAccess(req, res, businessId, (_userId, business) => {
+      const quota = checkQuotaAvailability(business.id, 'reviews', 1);
+      if (!quota.allowed) {
+        res.status(402).json({
+          error: quota.message,
+          quotaExceeded: true,
+          quotaType: 'reviews',
+          used: quota.used,
+          limit: quota.limit,
+        });
+        return;
+      }
+
       const result = createManualReviewRequest(business, {
         firstName,
         phone: typeof phone === 'string' ? phone : undefined,
@@ -668,6 +709,7 @@ async function createServer() {
         return;
       }
 
+      incrementUsageCounter(business.id, 'reviewRequestsUsed', 1);
       res.status(201).json({
         blocked: false,
         customer: result.customer,
@@ -740,7 +782,23 @@ async function createServer() {
       dailyLimit === 5 || dailyLimit === 10 || dailyLimit === 20 ? dailyLimit : 10;
 
     resolveBusinessAccess(req, res, businessId, (_userId, business) => {
-      const result = processDailyCsvBatchForBusiness(business, safeLimit);
+      const quota = checkQuotaAvailability(business.id, 'reviews', 1);
+      if (!quota.allowed) {
+        res.status(402).json({
+          error: quota.message,
+          quotaExceeded: true,
+          quotaType: 'reviews',
+          used: quota.used,
+          limit: quota.limit,
+        });
+        return;
+      }
+      const remaining = Math.max(0, quota.limit - quota.used);
+      const effectiveLimit = Math.min(safeLimit, remaining);
+      const result = processDailyCsvBatchForBusiness(business, effectiveLimit as 5 | 10 | 20);
+      if (result.processedCustomers.length > 0) {
+        incrementUsageCounter(business.id, 'reviewRequestsUsed', result.processedCustomers.length);
+      }
       res.json(result);
     });
   });
@@ -1308,8 +1366,320 @@ async function createServer() {
         site,
       });
       const checks = saveAiVisibilityCheck(business.id, check);
+      incrementUsageCounter(business.id, 'aiChecksUsed', 1);
       res.status(201).json({ check, checks });
     });
+  });
+
+  // --- Étape 6 : Abonnements, Quotas & Facturation Stripe ---
+  app.get('/api/billing/status/:businessId', (req: AuthenticatedRequest, res) => {
+    const businessId = String(req.params.businessId);
+    resolveBusinessAccess(req, res, businessId, () => {
+      res.json(getBillingStatusForBusiness(businessId));
+    });
+  });
+
+  app.post('/api/billing/checkout', (req: AuthenticatedRequest, res) => {
+    const { businessId, plan, billingCycle, currency } = req.body ?? {};
+    if (typeof businessId !== 'string' || !businessId.trim()) {
+      res.status(400).json({ error: 'Identifiant d’entreprise requis.' });
+      return;
+    }
+    const validPlans: Array<Exclude<SubscriptionPlan, 'trial'>> = ['essentiel', 'autopilote'];
+    const safePlan: Exclude<SubscriptionPlan, 'trial'> = validPlans.includes(plan)
+      ? plan
+      : 'autopilote';
+    const safeCycle: BillingCycle = billingCycle === 'yearly' ? 'yearly' : 'monthly';
+    const validCurrencies: BillingCurrency[] = ['EUR', 'MAD', 'USD'];
+    const safeCurrency: BillingCurrency = validCurrencies.includes(currency) ? currency : 'EUR';
+
+    resolveBusinessAccess(req, res, businessId, async () => {
+      const stripeKey = process.env['STRIPE_SECRET_KEY']?.trim();
+      if (!stripeKey) {
+        const billing = activateSubscriptionPlan({
+          businessId,
+          plan: safePlan,
+          billingCycle: safeCycle,
+          status: 'active',
+        });
+        res.json({
+          mode: 'simulated',
+          message: 'Mode Test Stripe actif : forfait activé instantanément',
+          billing,
+        });
+        return;
+      }
+
+      try {
+        const baseUrl = getRequestBaseUrl(req);
+        const priceEnvKey =
+          safePlan === 'autopilote'
+            ? safeCycle === 'yearly'
+              ? 'STRIPE_PRICE_AUTOPILOTE_YEARLY'
+              : 'STRIPE_PRICE_AUTOPILOTE_MONTHLY'
+            : safeCycle === 'yearly'
+              ? 'STRIPE_PRICE_ESSENTIEL_YEARLY'
+              : 'STRIPE_PRICE_ESSENTIEL_MONTHLY';
+        const configuredPriceId = process.env[priceEnvKey]?.trim();
+
+        const eurUnitCents =
+          safePlan === 'autopilote'
+            ? safeCycle === 'yearly'
+              ? 49 * 12 * 100
+              : 59 * 100
+            : safeCycle === 'yearly'
+              ? 24 * 12 * 100
+              : 29 * 100;
+        const unitAmount =
+          safeCurrency === 'MAD' ? eurUnitCents * 10 : eurUnitCents;
+
+        const form = new URLSearchParams();
+        form.set('mode', 'subscription');
+        form.set('success_url', `${baseUrl}/app?billing=success&plan=${safePlan}`);
+        form.set('cancel_url', `${baseUrl}/app?billing=canceled`);
+        form.set('metadata[business_id]', businessId);
+        form.set('metadata[plan]', safePlan);
+        form.set('metadata[billing_cycle]', safeCycle);
+        form.set('subscription_data[metadata][business_id]', businessId);
+        form.set('subscription_data[metadata][plan]', safePlan);
+        form.set('subscription_data[metadata][billing_cycle]', safeCycle);
+
+        if (configuredPriceId) {
+          form.set('line_items[0][price]', configuredPriceId);
+          form.set('line_items[0][quantity]', '1');
+        } else {
+          form.set('line_items[0][quantity]', '1');
+          form.set('line_items[0][price_data][currency]', safeCurrency.toLowerCase());
+          form.set('line_items[0][price_data][unit_amount]', String(unitAmount));
+          form.set(
+            'line_items[0][price_data][recurring][interval]',
+            safeCycle === 'yearly' ? 'year' : 'month'
+          );
+          form.set(
+            'line_items[0][price_data][product_data][name]',
+            `Business Pro Local — Forfait ${safePlan === 'autopilote' ? 'Autopilote' : 'Essentiel'}`
+          );
+        }
+
+        const stripeResp = await fetch('https://api.stripe.com/v1/checkout/sessions', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${stripeKey}`,
+            'Content-Type': 'application/x-www-form-urlencoded',
+          },
+          body: form.toString(),
+        });
+
+        const sessionData = (await stripeResp.json()) as {
+          url?: string;
+          error?: { message?: string };
+        };
+
+        if (!stripeResp.ok || !sessionData.url) {
+          res.status(502).json({
+            error:
+              sessionData.error?.message ||
+              'Impossible de créer la session de paiement Stripe.',
+          });
+          return;
+        }
+
+        res.json({
+          mode: 'stripe',
+          checkoutUrl: sessionData.url,
+        });
+      } catch {
+        res.status(502).json({ error: 'Erreur de connexion au service Stripe.' });
+      }
+    });
+  });
+
+  app.post('/api/billing/portal', (req: AuthenticatedRequest, res) => {
+    const { businessId } = req.body ?? {};
+    if (typeof businessId !== 'string' || !businessId.trim()) {
+      res.status(400).json({ error: 'Identifiant d’entreprise requis.' });
+      return;
+    }
+
+    resolveBusinessAccess(req, res, businessId, async () => {
+      const status = getBillingStatusForBusiness(businessId);
+      const stripeKey = process.env['STRIPE_SECRET_KEY']?.trim();
+      const stripeCustomerId = status.subscription.stripeCustomerId;
+
+      if (!stripeKey || !stripeCustomerId) {
+        res.json(getBillingPortalPreview(businessId));
+        return;
+      }
+
+      try {
+        const baseUrl = getRequestBaseUrl(req);
+        const form = new URLSearchParams();
+        form.set('customer', stripeCustomerId);
+        form.set('return_url', `${baseUrl}/app`);
+
+        const portalResp = await fetch('https://api.stripe.com/v1/billing_portal/sessions', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${stripeKey}`,
+            'Content-Type': 'application/x-www-form-urlencoded',
+          },
+          body: form.toString(),
+        });
+
+        const portalData = (await portalResp.json()) as {
+          url?: string;
+          error?: { message?: string };
+        };
+
+        if (!portalResp.ok || !portalData.url) {
+          res.json(getBillingPortalPreview(businessId));
+          return;
+        }
+
+        res.json({
+          mode: 'stripe',
+          portalUrl: portalData.url,
+        });
+      } catch {
+        res.json(getBillingPortalPreview(businessId));
+      }
+    });
+  });
+
+  app.post('/api/webhooks/stripe', (req: Request, res: Response) => {
+    const webhookSecret = process.env['STRIPE_WEBHOOK_SECRET']?.trim();
+    const rawBody = (req as Request & { rawBody?: Buffer }).rawBody;
+
+    if (webhookSecret) {
+      const sigHeader = req.headers['stripe-signature'];
+      if (typeof sigHeader !== 'string' || !rawBody) {
+        res.status(400).json({ error: 'Signature Stripe manquante.' });
+        return;
+      }
+
+      const parts = sigHeader.split(',').reduce<Record<string, string>>((acc, item) => {
+        const [k, v] = item.split('=');
+        if (k && v) acc[k.trim()] = v.trim();
+        return acc;
+      }, {});
+
+      const timestamp = parts['t'];
+      const v1Sig = parts['v1'];
+      if (!timestamp || !v1Sig) {
+        res.status(400).json({ error: 'En-tête Stripe-Signature invalide.' });
+        return;
+      }
+
+      const tsNum = Number(timestamp);
+      if (!Number.isFinite(tsNum) || Math.abs(Math.floor(Date.now() / 1000) - tsNum) > 300) {
+        res.status(400).json({ error: 'Signature Stripe expirée.' });
+        return;
+      }
+
+      const expectedHmac = crypto
+        .createHmac('sha256', webhookSecret)
+        .update(`${timestamp}.${rawBody.toString('utf8')}`)
+        .digest('hex');
+
+      const sigBuf = Buffer.from(v1Sig, 'utf8');
+      const expectedBuf = Buffer.from(expectedHmac, 'utf8');
+      if (sigBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(sigBuf, expectedBuf)) {
+        res.status(400).json({ error: 'Signature Stripe non valide.' });
+        return;
+      }
+    }
+
+    const event = req.body as {
+      type?: string;
+      data?: {
+        object?: {
+          id?: string;
+          customer?: string;
+          subscription?: string;
+          status?: string;
+          metadata?: {
+            business_id?: string;
+            plan?: string;
+            billing_cycle?: string;
+          };
+        };
+      };
+    };
+
+    const obj = event?.data?.object;
+    if (obj) {
+      const metaPlan =
+        obj.metadata?.plan === 'essentiel' || obj.metadata?.plan === 'autopilote'
+          ? obj.metadata.plan
+          : undefined;
+      const metaCycle: BillingCycle | undefined =
+        obj.metadata?.billing_cycle === 'yearly'
+          ? 'yearly'
+          : obj.metadata?.billing_cycle === 'monthly'
+            ? 'monthly'
+            : undefined;
+      const businessId = obj.metadata?.business_id;
+      const customerId = typeof obj.customer === 'string' ? obj.customer : undefined;
+      const subscriptionId =
+        typeof obj.subscription === 'string'
+          ? obj.subscription
+          : event.type?.startsWith('customer.subscription.')
+            ? obj.id
+            : undefined;
+
+      if (event.type === 'checkout.session.completed' && businessId && metaPlan) {
+        activateSubscriptionPlan({
+          businessId,
+          plan: metaPlan,
+          billingCycle: metaCycle ?? 'monthly',
+          status: 'active',
+          stripeCustomerId: customerId,
+          stripeSubscriptionId: subscriptionId,
+        });
+      } else if (event.type === 'invoice.payment_succeeded') {
+        updateSubscriptionFromStripeWebhook({
+          businessId,
+          stripeCustomerId: customerId,
+          stripeSubscriptionId: subscriptionId,
+          plan: metaPlan,
+          billingCycle: metaCycle,
+          status: 'active',
+        });
+      } else if (event.type === 'invoice.payment_failed') {
+        updateSubscriptionFromStripeWebhook({
+          businessId,
+          stripeCustomerId: customerId,
+          stripeSubscriptionId: subscriptionId,
+          status: 'past_due',
+        });
+      } else if (event.type === 'customer.subscription.deleted') {
+        updateSubscriptionFromStripeWebhook({
+          businessId,
+          stripeCustomerId: customerId,
+          stripeSubscriptionId: subscriptionId,
+          status: 'canceled',
+        });
+      } else if (event.type === 'customer.subscription.updated') {
+        const mappedStatus =
+          obj.status === 'active'
+            ? 'active'
+            : obj.status === 'trialing'
+              ? 'trialing'
+              : obj.status === 'past_due'
+                ? 'past_due'
+                : 'canceled';
+        updateSubscriptionFromStripeWebhook({
+          businessId,
+          stripeCustomerId: customerId,
+          stripeSubscriptionId: subscriptionId,
+          plan: metaPlan,
+          billingCycle: metaCycle,
+          status: mappedStatus,
+        });
+      }
+    }
+
+    res.json({ received: true });
   });
 
   const isProduction = process.env.NODE_ENV === 'production';

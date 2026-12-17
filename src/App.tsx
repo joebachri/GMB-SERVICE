@@ -6,6 +6,7 @@
 import React, { useEffect, useState } from 'react';
 import {
   Compass,
+  ExternalLink,
   Globe,
   Home,
   LogOut,
@@ -18,6 +19,9 @@ import { AuthScreen } from './components/AuthScreen';
 import { HomeView } from './components/HomeView';
 import { MiniSiteView } from './components/MiniSiteView';
 import { OnboardingWizard } from './components/OnboardingWizard';
+import { FreeToolTab, PublicFreeToolsPage } from './components/PublicFreeToolsPage';
+import { PublicLandingPage } from './components/PublicLandingPage';
+import { LegalPageSlug, PublicLegalPage } from './components/PublicLegalPage';
 import { PublicMiniSitePage } from './components/PublicMiniSitePage';
 import { PublicReviewPage } from './components/PublicReviewPage';
 import { ReviewsView } from './components/ReviewsView';
@@ -78,6 +82,13 @@ interface CachedWorkspace {
   business: BusinessProfile | null;
   customTrades: Trade[];
 }
+
+type SiteRoute =
+  | { kind: 'landing' }
+  | { kind: 'free-tools'; tool: FreeToolTab }
+  | { kind: 'legal'; page: LegalPageSlug }
+  | { kind: 'auth'; mode: 'login' | 'register'; plan?: 'essentiel' | 'autopilote' | null }
+  | { kind: 'app' };
 
 function readLocalScans(): Record<string, VisibilityScan[]> {
   try {
@@ -151,6 +162,52 @@ function parsePublicMiniSiteFromLocation(): {
   };
 }
 
+function parseSiteRouteFromLocation(): SiteRoute {
+  if (typeof window === 'undefined') return { kind: 'landing' };
+  const path = window.location.pathname.replace(/\/+$/, '') || '/';
+  const params = new URLSearchParams(window.location.search);
+
+  if (path === '/app') {
+    return { kind: 'app' };
+  }
+  if (path === '/outils-gratuits') {
+    const toolParam = params.get('tool');
+    const tool: FreeToolTab =
+      toolParam === 'qr' || toolParam === 'calculator' ? toolParam : 'audit';
+    return { kind: 'free-tools', tool };
+  }
+  if (
+    path === '/mentions-legales' ||
+    path === '/confidentialite' ||
+    path === '/cgu'
+  ) {
+    return {
+      kind: 'legal',
+      page: path.slice(1) as LegalPageSlug,
+    };
+  }
+  if (path === '/connexion') {
+    return { kind: 'auth', mode: 'login' };
+  }
+  if (path === '/inscription') {
+    const planParam = params.get('plan');
+    const plan =
+      planParam === 'essentiel' || planParam === 'autopilote'
+        ? planParam
+        : null;
+    return { kind: 'auth', mode: 'register', plan };
+  }
+  return { kind: 'landing' };
+}
+
+function pushBrowserPath(path: string): void {
+  try {
+    window.history.pushState({}, '', path);
+  } catch {
+    // Ignorer si indisponible
+  }
+}
+
 export default function App() {
   const [publicRoute, setPublicRoute] = useState<{
     slug: string;
@@ -161,11 +218,19 @@ export default function App() {
     trafficSource: RoiTrafficSource;
     preview: boolean;
   } | null>(() => parsePublicMiniSiteFromLocation());
+  const [siteRoute, setSiteRoute] = useState<SiteRoute>(() =>
+    parseSiteRouteFromLocation()
+  );
+
   const [isBooting, setIsBooting] = useState(true);
   const [currentUser, setCurrentUser] = useState<AuthUser | null>(null);
   const [isDemoMode, setIsDemoMode] = useState(false);
 
-  const [activeTab, setActiveTab] = useState<AppTab>('accueil');
+  const [activeTab, setActiveTab] = useState<AppTab>(() => {
+    if (typeof window === 'undefined') return 'accueil';
+    const params = new URLSearchParams(window.location.search);
+    return params.get('billing') ? 'compte' : 'accueil';
+  });
   const [reviewsSubTab, setReviewsSubTab] = useState<ReviewsSubTab>('send');
   const [visibilitySubTab, setVisibilitySubTab] = useState<VisibilitySubTab>('map');
   const [activeDemoId, setActiveDemoId] = useState<DemoProfileId>('atlas-menuiserie');
@@ -189,6 +254,7 @@ export default function App() {
     const onPopState = () => {
       setPublicRoute(parsePublicRouteFromLocation());
       setPublicMiniSiteRoute(parsePublicMiniSiteFromLocation());
+      setSiteRoute(parseSiteRouteFromLocation());
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
@@ -236,6 +302,11 @@ export default function App() {
       if (!active) return;
       if (user) {
         await loadAuthenticatedWorkspace(user);
+        const initialRoute = parseSiteRouteFromLocation();
+        if (initialRoute.kind === 'landing' || initialRoute.kind === 'auth') {
+          pushBrowserPath('/app');
+          setSiteRoute({ kind: 'app' });
+        }
       }
       if (active) setIsBooting(false);
     })();
@@ -293,15 +364,64 @@ export default function App() {
     };
   }, [resolvedActiveBusinessId]);
 
+  // Navigation publique
+  const navigateToLanding = (sectionId?: string) => {
+    pushBrowserPath('/');
+    setSiteRoute({ kind: 'landing' });
+    if (sectionId) {
+      window.setTimeout(() => {
+        const el = document.getElementById(sectionId);
+        if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 60);
+    } else {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  };
+
+  const navigateToFreeTools = (tool: FreeToolTab = 'audit') => {
+    const query = tool !== 'audit' ? `?tool=${tool}` : '';
+    pushBrowserPath(`/outils-gratuits${query}`);
+    setSiteRoute({ kind: 'free-tools', tool });
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const navigateToLegal = (page: LegalPageSlug) => {
+    pushBrowserPath(`/${page}`);
+    setSiteRoute({ kind: 'legal', page });
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const navigateToAuth = (
+    mode: 'login' | 'register',
+    preselectedPlan?: 'essentiel' | 'autopilote'
+  ) => {
+    const targetPath =
+      mode === 'login'
+        ? '/connexion'
+        : preselectedPlan
+          ? `/inscription?plan=${preselectedPlan}`
+          : '/inscription';
+    pushBrowserPath(targetPath);
+    setSiteRoute({ kind: 'auth', mode, plan: preselectedPlan ?? null });
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const navigateToApp = () => {
+    pushBrowserPath('/app');
+    setSiteRoute({ kind: 'app' });
+  };
+
   const handleAuthenticated = async (user: AuthUser) => {
     await loadAuthenticatedWorkspace(user);
     setActiveTab('accueil');
+    navigateToApp();
   };
 
   const handleEnterDemo = () => {
     setIsDemoMode(true);
     setCurrentUser(null);
     setActiveTab('accueil');
+    navigateToApp();
   };
 
   const handleLogout = async () => {
@@ -310,39 +430,31 @@ export default function App() {
     setUserBusiness(null);
     setIsDemoMode(false);
     setActiveTab('accueil');
+    navigateToLanding();
   };
 
   const handleExitDemoToAuth = () => {
     setIsDemoMode(false);
     setActiveTab('accueil');
+    navigateToAuth('register');
   };
 
   const handleOpenPublicPreview = (slug: string) => {
     const targetPath = `/r/${encodeURIComponent(slug)}?src=direct`;
-    try {
-      window.history.pushState({}, '', targetPath);
-    } catch {
-      // Ignorer
-    }
+    pushBrowserPath(targetPath);
     setPublicRoute({ slug, source: 'direct' });
   };
 
   const handleClosePublicRoute = () => {
-    try {
-      window.history.pushState({}, '', '/');
-    } catch {
-      // Ignorer
-    }
+    const fallbackPath = currentUser || isDemoMode ? '/app' : '/';
+    pushBrowserPath(fallbackPath);
     setPublicRoute(null);
+    setSiteRoute(currentUser || isDemoMode ? { kind: 'app' } : { kind: 'landing' });
   };
 
   const handleOpenPublicMiniSite = (slug: string) => {
     const targetPath = `/site/${encodeURIComponent(slug)}?preview=1`;
-    try {
-      window.history.pushState({}, '', targetPath);
-    } catch {
-      // Ignorer
-    }
+    pushBrowserPath(targetPath);
     setPublicMiniSiteRoute({
       slug,
       trafficSource: 'mini_site',
@@ -351,12 +463,10 @@ export default function App() {
   };
 
   const handleClosePublicMiniSite = () => {
-    try {
-      window.history.pushState({}, '', '/');
-    } catch {
-      // Ignorer
-    }
+    const fallbackPath = currentUser || isDemoMode ? '/app' : '/';
+    pushBrowserPath(fallbackPath);
     setPublicMiniSiteRoute(null);
+    setSiteRoute(currentUser || isDemoMode ? { kind: 'app' } : { kind: 'landing' });
     if (resolvedActiveBusinessId) {
       void fetchRoiSummaryApi(resolvedActiveBusinessId)
         .then((roiSummary) =>
@@ -427,12 +537,62 @@ export default function App() {
     );
   }
 
-  // Écran d'accueil / connexion si ni connecté ni en Mode Démo
-  if (!currentUser && !isDemoMode) {
+  const isAuthenticatedOrDemo = Boolean(currentUser || isDemoMode);
+
+  // Pages publiques accessibles à tout moment (/outils-gratuits, /mentions-legales, /confidentialite, /cgu)
+  if (siteRoute.kind === 'free-tools') {
+    return (
+      <PublicFreeToolsPage
+        initialTool={siteRoute.tool}
+        isAuthenticatedOrDemo={isAuthenticatedOrDemo}
+        onNavigateLanding={navigateToLanding}
+        onNavigateLegal={navigateToLegal}
+        onNavigateAuth={(mode) => navigateToAuth(mode)}
+        onEnterDemo={handleEnterDemo}
+        onReturnToApp={isAuthenticatedOrDemo ? navigateToApp : undefined}
+      />
+    );
+  }
+
+  if (siteRoute.kind === 'legal') {
+    return (
+      <PublicLegalPage
+        page={siteRoute.page}
+        isAuthenticatedOrDemo={isAuthenticatedOrDemo}
+        onNavigateLanding={navigateToLanding}
+        onNavigateFreeTools={() => navigateToFreeTools('audit')}
+        onNavigateLegal={navigateToLegal}
+        onNavigateAuth={(mode) => navigateToAuth(mode)}
+        onEnterDemo={handleEnterDemo}
+        onReturnToApp={isAuthenticatedOrDemo ? navigateToApp : undefined}
+      />
+    );
+  }
+
+  // Vitrine publique (/) lorsque non connecté ou lorsque l'utilisateur souhaite la revoir
+  if (siteRoute.kind === 'landing') {
+    return (
+      <PublicLandingPage
+        isAuthenticatedOrDemo={isAuthenticatedOrDemo}
+        onNavigateLanding={navigateToLanding}
+        onNavigateFreeTools={navigateToFreeTools}
+        onNavigateLegal={navigateToLegal}
+        onNavigateAuth={navigateToAuth}
+        onEnterDemo={handleEnterDemo}
+        onReturnToApp={isAuthenticatedOrDemo ? navigateToApp : undefined}
+      />
+    );
+  }
+
+  // Connexion / Inscription (/connexion, /inscription, ou /app si non connecté)
+  if (!isAuthenticatedOrDemo || siteRoute.kind === 'auth') {
     return (
       <AuthScreen
+        initialMode={siteRoute.kind === 'auth' ? siteRoute.mode : 'login'}
+        preselectedPlan={siteRoute.kind === 'auth' ? siteRoute.plan : null}
         onAuthenticated={handleAuthenticated}
         onEnterDemo={handleEnterDemo}
+        onBackToPublicSite={() => navigateToLanding()}
       />
     );
   }
@@ -446,6 +606,7 @@ export default function App() {
         onCompleted={(created) => {
           setUserBusiness(created);
           setActiveTab('accueil');
+          navigateToApp();
         }}
         onCancelToDemo={handleEnterDemo}
       />
@@ -670,7 +831,7 @@ export default function App() {
             })}
           </nav>
 
-          <div className="space-y-3 border-t border-slate-200 p-4">
+          <div className="space-y-2.5 border-t border-slate-200 p-4">
             <div>
               <p className="text-xs font-semibold text-slate-500">
                 {isDemoMode ? 'Mode Aperçu Démo' : 'Entreprise active'}
@@ -680,6 +841,14 @@ export default function App() {
               </p>
               <p className="truncate text-xs text-slate-500">{activeTrade.name}</p>
             </div>
+            <button
+              type="button"
+              onClick={() => navigateToLanding()}
+              className="flex min-h-[38px] w-full items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-600 hover:bg-slate-50"
+            >
+              <ExternalLink className="h-3.5 w-3.5" />
+              Voir la vitrine publique
+            </button>
             <button
               type="button"
               onClick={isDemoMode ? handleExitDemoToAuth : handleLogout}
@@ -780,6 +949,7 @@ export default function App() {
                 onSubTabChange={setReviewsSubTab}
                 onUpdateProfile={handleUpdateProfile}
                 onOpenPublicPreview={handleOpenPublicPreview}
+                onUpgradePlan={() => setActiveTab('compte')}
                 onReviewsLoaded={(nextReviews) =>
                   setReviewsByBusiness((prev) => ({
                     ...prev,
@@ -840,6 +1010,7 @@ export default function App() {
                 onAddCustomTrade={handleAddCustomTrade}
                 onLogout={handleLogout}
                 onExitDemoToAuth={handleExitDemoToAuth}
+                onOpenPublicSite={() => navigateToLanding()}
               />
             )}
           </main>

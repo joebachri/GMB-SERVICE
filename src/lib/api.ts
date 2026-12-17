@@ -3,6 +3,10 @@ import type {
   AuditSummary,
   AuthUser,
   AutomationSettings,
+  BillingCurrency,
+  BillingCycle,
+  BillingInvoiceItem,
+  BillingStatusSummary,
   BusinessProfile,
   BusinessReview,
   BusinessReviewStatus,
@@ -36,6 +40,15 @@ export function setApiToken(token: string | null): void {
   inMemoryToken = token;
 }
 
+export class QuotaExceededError extends Error {
+  quotaType?: 'reviews' | 'geogrid';
+  constructor(message: string, quotaType?: 'reviews' | 'geogrid') {
+    super(message);
+    this.name = 'QuotaExceededError';
+    this.quotaType = quotaType;
+  }
+}
+
 export async function apiRequest<T>(
   url: string,
   options: RequestInit = {}
@@ -55,8 +68,18 @@ export async function apiRequest<T>(
     credentials: 'include',
   });
 
-  const data = (await res.json().catch(() => ({}))) as T & { error?: string };
+  const data = (await res.json().catch(() => ({}))) as T & {
+    error?: string;
+    quotaExceeded?: boolean;
+    quotaType?: 'reviews' | 'geogrid';
+  };
   if (!res.ok) {
+    if (res.status === 402 && data.quotaExceeded) {
+      throw new QuotaExceededError(
+        data.error || 'Limite mensuelle atteinte. Passez au forfait supérieur.',
+        data.quotaType
+      );
+    }
     throw new Error(data.error || 'Une erreur est survenue.');
   }
   return data;
@@ -295,6 +318,7 @@ export async function sendManualReviewRequestApi(
 
   const data = (await res.json().catch(() => ({}))) as {
     blocked?: boolean;
+    quotaExceeded?: boolean;
     error?: string;
     daysRemaining?: number;
     cooldownDays?: number;
@@ -314,6 +338,13 @@ export async function sendManualReviewRequestApi(
       customers: data.customers,
       requests: data.requests,
     };
+  }
+
+  if (res.status === 402 && data.quotaExceeded) {
+    throw new QuotaExceededError(
+      data.error || 'Limite mensuelle de demandes d’avis atteinte.',
+      'reviews'
+    );
   }
 
   if (!res.ok) {
@@ -636,4 +667,40 @@ export async function runAiVisibilityCheckApi(businessId: string): Promise<{
     method: 'POST',
   });
 }
+
+// --- Étape 6 : Abonnements, Quotas & Facturation Stripe ---
+
+export async function fetchBillingStatusApi(businessId: string): Promise<BillingStatusSummary> {
+  return apiRequest(`/api/billing/status/${encodeURIComponent(businessId)}`);
+}
+
+export async function createBillingCheckoutApi(payload: {
+  businessId: string;
+  plan: 'essentiel' | 'autopilote';
+  billingCycle: BillingCycle;
+  currency?: BillingCurrency;
+}): Promise<{
+  mode: 'stripe' | 'simulated';
+  checkoutUrl?: string;
+  message?: string;
+  billing?: BillingStatusSummary;
+}> {
+  return apiRequest('/api/billing/checkout', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function openBillingPortalApi(businessId: string): Promise<{
+  mode: 'stripe' | 'simulated';
+  portalUrl?: string;
+  paymentMethodSummary?: string;
+  invoices?: BillingInvoiceItem[];
+}> {
+  return apiRequest('/api/billing/portal', {
+    method: 'POST',
+    body: JSON.stringify({ businessId }),
+  });
+}
+
 

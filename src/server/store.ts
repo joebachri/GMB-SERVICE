@@ -7,6 +7,9 @@ import type {
   AiVisibilityCheck,
   AuthUser,
   AutomationSettings,
+  BillingCycle,
+  BillingInvoiceItem,
+  BillingStatusSummary,
   BusinessMission,
   BusinessProfile,
   BusinessReview,
@@ -35,7 +38,11 @@ import type {
   RoiEventType,
   RoiSummary,
   RoiTrafficSource,
+  SubscriptionPlan,
+  SubscriptionRecord,
+  SubscriptionStatus,
   Trade,
+  UsageCounterRecord,
   VisibilityScan,
 } from '../types.ts';
 
@@ -82,6 +89,10 @@ const miniSitesByBusiness = new Map<string, MiniSiteConfig>();
 const roiEventsByBusiness = new Map<string, RoiEventRecord[]>();
 const quoteLeadsByBusiness = new Map<string, QuoteLead[]>();
 const aiVisibilityChecksByBusiness = new Map<string, AiVisibilityCheck[]>();
+
+// Étape 6 : Abonnements, quotas mensuels & facturation Stripe
+const subscriptionsByBusiness = new Map<string, SubscriptionRecord>();
+const usageCountersByBusiness = new Map<string, UsageCounterRecord>();
 
 // Overrides en mémoire pour les profils démo (slug, lien Google, photo, délai)
 const demoOverridesById = new Map<DemoProfileId, Partial<BusinessProfile>>();
@@ -1985,3 +1996,280 @@ export function saveAiVisibilityCheck(
   aiVisibilityChecksByBusiness.set(businessId, next);
   return next;
 }
+
+// --- Étape 6 : Abonnements & Quotas (subscriptions & usage_counters) ---
+
+function getCurrentPeriodMonth(): string {
+  const now = new Date();
+  const y = now.getUTCFullYear();
+  const m = String(now.getUTCMonth() + 1).padStart(2, '0');
+  return `${y}-${m}`;
+}
+
+export function getPlanQuotas(plan: SubscriptionPlan): {
+  whatsappQuota: number;
+  geogridQuota: number;
+} {
+  if (plan === 'autopilote') {
+    return { whatsappQuota: 200, geogridQuota: 8 };
+  }
+  return { whatsappQuota: 50, geogridQuota: 2 };
+}
+
+function getOrCreateSubscription(businessId: string): SubscriptionRecord {
+  const existing = subscriptionsByBusiness.get(businessId);
+  if (existing) return existing;
+
+  const now = new Date();
+  const trialEnd = new Date(now.getTime() + 14 * 24 * 60 * 60 * 1000);
+  const quotas = getPlanQuotas('trial');
+
+  const created: SubscriptionRecord = {
+    id: `sub_${crypto.randomUUID().slice(0, 8)}`,
+    businessId,
+    plan: 'trial',
+    billingCycle: 'monthly',
+    status: 'trialing',
+    trialEndsAt: trialEnd.toISOString(),
+    currentPeriodEnd: trialEnd.toISOString(),
+    whatsappQuota: quotas.whatsappQuota,
+    geogridQuota: quotas.geogridQuota,
+    createdAt: now.toISOString(),
+    updatedAt: now.toISOString(),
+  };
+
+  subscriptionsByBusiness.set(businessId, created);
+  return created;
+}
+
+function getOrCreateUsageCounter(businessId: string): UsageCounterRecord {
+  const periodMonth = getCurrentPeriodMonth();
+  const key = `${businessId}:${periodMonth}`;
+  const existing = usageCountersByBusiness.get(key);
+  if (existing) return existing;
+
+  const isDemo = isDemoBusinessId(businessId);
+  const created: UsageCounterRecord = {
+    id: `use_${crypto.randomUUID().slice(0, 8)}`,
+    businessId,
+    periodMonth,
+    reviewRequestsUsed: isDemo ? (businessId === 'atlas-menuiserie' ? 14 : 9) : 0,
+    geogridScansUsed: isDemo ? 1 : 0,
+    aiChecksUsed: isDemo ? 1 : 0,
+  };
+
+  usageCountersByBusiness.set(key, created);
+  return created;
+}
+
+function formatPlanLabel(sub: SubscriptionRecord, trialDaysRemaining: number): string {
+  if (sub.status === 'canceled') return 'Abonnement annulé';
+  if (sub.status === 'past_due') return 'Paiement en attente';
+  if (sub.plan === 'trial' || sub.status === 'trialing') {
+    return `Essai gratuit — ${trialDaysRemaining} jour${trialDaysRemaining > 1 ? 's' : ''} restant${trialDaysRemaining > 1 ? 's' : ''}`;
+  }
+  const cycleSuffix = sub.billingCycle === 'yearly' ? ' (Annuel)' : '';
+  return sub.plan === 'autopilote'
+    ? `Forfait Autopilote Actif${cycleSuffix}`
+    : `Forfait Essentiel Actif${cycleSuffix}`;
+}
+
+export function getBillingStatusForBusiness(businessId: string): BillingStatusSummary {
+  const subscription = getOrCreateSubscription(businessId);
+  const usage = getOrCreateUsageCounter(businessId);
+  const msRemaining = new Date(subscription.trialEndsAt).getTime() - Date.now();
+  const trialDaysRemaining = Math.max(0, Math.ceil(msRemaining / (24 * 60 * 60 * 1000)));
+  const stripeConfigured = Boolean(process.env['STRIPE_SECRET_KEY']?.trim());
+
+  return {
+    subscription,
+    usage,
+    trialDaysRemaining,
+    stripeConfigured,
+    planLabel: formatPlanLabel(subscription, trialDaysRemaining),
+  };
+}
+
+export function checkQuotaAvailability(
+  businessId: string,
+  quotaType: 'reviews' | 'geogrid',
+  requestedUnits = 1
+): {
+  allowed: boolean;
+  used: number;
+  limit: number;
+  plan: SubscriptionPlan;
+  message?: string;
+} {
+  const sub = getOrCreateSubscription(businessId);
+  const usage = getOrCreateUsageCounter(businessId);
+
+  if (sub.status === 'canceled') {
+    return {
+      allowed: false,
+      used: quotaType === 'reviews' ? usage.reviewRequestsUsed : usage.geogridScansUsed,
+      limit: quotaType === 'reviews' ? sub.whatsappQuota : sub.geogridQuota,
+      plan: sub.plan,
+      message: 'Votre abonnement est actuellement inactif. Choisissez un forfait pour continuer.',
+    };
+  }
+
+  if (quotaType === 'geogrid') {
+    const allowed = usage.geogridScansUsed + requestedUnits <= sub.geogridQuota;
+    return {
+      allowed,
+      used: usage.geogridScansUsed,
+      limit: sub.geogridQuota,
+      plan: sub.plan,
+      message: allowed
+        ? undefined
+        : `Vous avez utilisé vos ${sub.geogridQuota} cartes de visibilité du mois (${usage.geogridScansUsed}/${sub.geogridQuota}). Passez au forfait Autopilote (8 cartes/mois) pour lancer plus d’analyses.`,
+    };
+  }
+
+  const allowed = usage.reviewRequestsUsed + requestedUnits <= sub.whatsappQuota;
+  return {
+    allowed,
+    used: usage.reviewRequestsUsed,
+    limit: sub.whatsappQuota,
+    plan: sub.plan,
+    message: allowed
+      ? undefined
+      : `Vous avez atteint votre limite mensuelle de ${sub.whatsappQuota} demandes d’avis (${usage.reviewRequestsUsed}/${sub.whatsappQuota}). Passez au forfait Autopilote (200/mois) pour continuer.`,
+  };
+}
+
+export function incrementUsageCounter(
+  businessId: string,
+  field: 'reviewRequestsUsed' | 'geogridScansUsed' | 'aiChecksUsed',
+  amount = 1
+): UsageCounterRecord {
+  const current = getOrCreateUsageCounter(businessId);
+  const key = `${businessId}:${current.periodMonth}`;
+  const updated: UsageCounterRecord = {
+    ...current,
+    [field]: current[field] + Math.max(0, amount),
+  };
+  usageCountersByBusiness.set(key, updated);
+  return updated;
+}
+
+export function activateSubscriptionPlan(params: {
+  businessId: string;
+  plan: Exclude<SubscriptionPlan, 'trial'>;
+  billingCycle: BillingCycle;
+  status?: SubscriptionStatus;
+  stripeCustomerId?: string;
+  stripeSubscriptionId?: string;
+}): BillingStatusSummary {
+  const existing = getOrCreateSubscription(params.businessId);
+  const quotas = getPlanQuotas(params.plan);
+  const now = new Date();
+  const periodDays = params.billingCycle === 'yearly' ? 365 : 30;
+  const periodEnd = new Date(now.getTime() + periodDays * 24 * 60 * 60 * 1000);
+
+  const updated: SubscriptionRecord = {
+    ...existing,
+    plan: params.plan,
+    billingCycle: params.billingCycle,
+    status: params.status ?? 'active',
+    currentPeriodEnd: periodEnd.toISOString(),
+    stripeCustomerId: params.stripeCustomerId ?? existing.stripeCustomerId,
+    stripeSubscriptionId: params.stripeSubscriptionId ?? existing.stripeSubscriptionId,
+    whatsappQuota: quotas.whatsappQuota,
+    geogridQuota: quotas.geogridQuota,
+    updatedAt: now.toISOString(),
+  };
+
+  subscriptionsByBusiness.set(params.businessId, updated);
+  return getBillingStatusForBusiness(params.businessId);
+}
+
+export function updateSubscriptionFromStripeWebhook(params: {
+  businessId?: string;
+  stripeCustomerId?: string;
+  stripeSubscriptionId?: string;
+  plan?: Exclude<SubscriptionPlan, 'trial'>;
+  billingCycle?: BillingCycle;
+  status: SubscriptionStatus;
+}): SubscriptionRecord | null {
+  let targetId = params.businessId;
+  if (!targetId && params.stripeCustomerId) {
+    for (const [bId, sub] of subscriptionsByBusiness.entries()) {
+      if (sub.stripeCustomerId === params.stripeCustomerId) {
+        targetId = bId;
+        break;
+      }
+    }
+  }
+  if (!targetId && params.stripeSubscriptionId) {
+    for (const [bId, sub] of subscriptionsByBusiness.entries()) {
+      if (sub.stripeSubscriptionId === params.stripeSubscriptionId) {
+        targetId = bId;
+        break;
+      }
+    }
+  }
+  if (!targetId) return null;
+
+  const existing = getOrCreateSubscription(targetId);
+  const nextPlan = params.plan ?? (existing.plan === 'trial' ? 'essentiel' : existing.plan);
+  const quotas = getPlanQuotas(nextPlan);
+  const updated: SubscriptionRecord = {
+    ...existing,
+    plan: nextPlan,
+    billingCycle: params.billingCycle ?? existing.billingCycle,
+    status: params.status,
+    stripeCustomerId: params.stripeCustomerId ?? existing.stripeCustomerId,
+    stripeSubscriptionId: params.stripeSubscriptionId ?? existing.stripeSubscriptionId,
+    whatsappQuota: quotas.whatsappQuota,
+    geogridQuota: quotas.geogridQuota,
+    updatedAt: new Date().toISOString(),
+  };
+
+  subscriptionsByBusiness.set(targetId, updated);
+  return updated;
+}
+
+export function getBillingPortalPreview(businessId: string): {
+  mode: 'simulated';
+  paymentMethodSummary: string;
+  invoices: BillingInvoiceItem[];
+} {
+  const status = getBillingStatusForBusiness(businessId);
+  const sub = status.subscription;
+  const price =
+    sub.plan === 'autopilote'
+      ? sub.billingCycle === 'yearly'
+        ? '49 € / mois (facturation annuelle)'
+        : '59 € / mois'
+      : sub.plan === 'essentiel'
+        ? sub.billingCycle === 'yearly'
+          ? '24 € / mois (facturation annuelle)'
+          : '29 € / mois'
+        : '0 € (Essai gratuit 14 jours)';
+
+  const today = new Date().toLocaleDateString('fr-FR', {
+    day: '2-digit',
+    month: 'long',
+    year: 'numeric',
+  });
+
+  return {
+    mode: 'simulated',
+    paymentMethodSummary:
+      sub.plan === 'trial'
+        ? 'Aucune carte bancaire enregistrée pendant l’essai gratuit'
+        : 'Carte Visa terminant par 4242 (Mode Test Stripe)',
+    invoices: [
+      {
+        id: `inv_${businessId.slice(0, 6)}_01`,
+        date: today,
+        label: status.planLabel,
+        amountLabel: price,
+        statusLabel: sub.plan === 'trial' ? 'Essai en cours' : 'Payée',
+      },
+    ],
+  };
+}
+

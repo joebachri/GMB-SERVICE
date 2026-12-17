@@ -34,7 +34,8 @@ export async function downloadA4PosterPdf(params: {
   subheadline: string;
   themeHex: string;
   reviewUrl: string;
-  noteGoogle: number;
+  noteGoogle?: number;
+  footerCredit?: string;
 }): Promise<void> {
   const doc = new jsPDF({
     orientation: 'portrait',
@@ -100,14 +101,16 @@ export async function downloadA4PosterPdf(params: {
   const starsY = qrBoxY + qrBoxSize + 13;
   drawFiveGoldStars(doc, pageWidth / 2, starsY, 4.2, 11);
 
-  doc.setTextColor(15, 23, 42);
-  doc.setFontSize(12);
-  doc.text(
-    `Note actuelle : ${params.noteGoogle.toFixed(1).replace('.', ',')} / 5 sur Google`,
-    pageWidth / 2,
-    starsY + 11,
-    { align: 'center' }
-  );
+  if (typeof params.noteGoogle === 'number') {
+    doc.setTextColor(15, 23, 42);
+    doc.setFontSize(12);
+    doc.text(
+      `Note actuelle : ${params.noteGoogle.toFixed(1).replace('.', ',')} / 5 sur Google`,
+      pageWidth / 2,
+      starsY + 11,
+      { align: 'center' }
+    );
+  }
 
   // Instructions simples en 3 étapes en bas de page
   const stepsY = starsY + 24;
@@ -131,7 +134,11 @@ export async function downloadA4PosterPdf(params: {
   // Pied de page discret
   doc.setTextColor(148, 163, 184);
   doc.setFontSize(9);
-  doc.text(params.reviewUrl, pageWidth / 2, 285, { align: 'center', maxWidth: 180 });
+  doc.text(params.reviewUrl, pageWidth / 2, 280, { align: 'center', maxWidth: 180 });
+  if (params.footerCredit) {
+    doc.setFontSize(8.5);
+    doc.text(params.footerCredit, pageWidth / 2, 287, { align: 'center', maxWidth: 180 });
+  }
 
   const fileSlug = slugifyBusinessName(params.businessName);
   doc.save(`affiche-avis-${fileSlug}.pdf`);

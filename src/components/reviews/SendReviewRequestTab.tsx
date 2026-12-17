@@ -13,7 +13,7 @@ import {
   ShieldCheck,
   Smartphone,
 } from 'lucide-react';
-import { sendManualReviewRequestApi } from '../../lib/api';
+import { QuotaExceededError, sendManualReviewRequestApi } from '../../lib/api';
 import {
   renderPersonalizedReviewCanvas,
   resizePhotoFileToDataUrl,
@@ -35,6 +35,7 @@ interface SendReviewRequestTabProps {
   requests: ReviewRequestRecord[];
   onDataUpdated: (customers: ReviewCustomer[], requests: ReviewRequestRecord[]) => void;
   onSaveDefaultTeamPhoto: (photoDataUrl: string) => Promise<void> | void;
+  onUpgradePlan?: () => void;
 }
 
 export const SendReviewRequestTab: React.FC<SendReviewRequestTabProps> = ({
@@ -45,6 +46,7 @@ export const SendReviewRequestTab: React.FC<SendReviewRequestTabProps> = ({
   requests,
   onDataUpdated,
   onSaveDefaultTeamPhoto,
+  onUpgradePlan,
 }) => {
   const [firstName, setFirstName] = useState('');
   const [phone, setPhone] = useState('');
@@ -61,6 +63,7 @@ export const SendReviewRequestTab: React.FC<SendReviewRequestTabProps> = ({
 
   const [cooldownBlockedMsg, setCooldownBlockedMsg] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
+  const [quotaReached, setQuotaReached] = useState(false);
   const [lastSentResult, setLastSentResult] = useState<{
     firstName: string;
     channel: ReviewChannel;
@@ -171,6 +174,7 @@ export const SendReviewRequestTab: React.FC<SendReviewRequestTabProps> = ({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setFormError(null);
+    setQuotaReached(false);
     setCooldownBlockedMsg(null);
 
     if (!firstName.trim()) {
@@ -216,6 +220,9 @@ export const SendReviewRequestTab: React.FC<SendReviewRequestTabProps> = ({
         pngUrl: canvasPngUrl,
       });
     } catch (err) {
+      if (err instanceof QuotaExceededError) {
+        setQuotaReached(true);
+      }
       setFormError(
         err instanceof Error ? err.message : 'Impossible d’enregistrer la demande.'
       );
@@ -377,8 +384,17 @@ export const SendReviewRequestTab: React.FC<SendReviewRequestTabProps> = ({
           </div>
 
           {formError && (
-            <div className="rounded-xl border border-orange-200 bg-orange-50 px-4 py-3 text-sm font-medium text-[#EA580C]">
-              {formError}
+            <div className="flex flex-col justify-between gap-2.5 rounded-xl border border-orange-200 bg-orange-50 px-4 py-3 text-sm font-medium text-[#EA580C]">
+              <span>{formError}</span>
+              {quotaReached && onUpgradePlan && (
+                <button
+                  type="button"
+                  onClick={onUpgradePlan}
+                  className="inline-flex min-h-[38px] w-fit items-center justify-center rounded-lg bg-[#1D4ED8] px-3.5 text-xs font-bold text-white hover:bg-blue-800"
+                >
+                  Passer au forfait supérieur
+                </button>
+              )}
             </div>
           )}
 

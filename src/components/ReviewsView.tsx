@@ -35,6 +35,7 @@ interface ReviewsViewProps {
   onUpdateProfile: (updates: Partial<BusinessProfile>) => Promise<void> | void;
   onOpenPublicPreview: (slug: string) => void;
   onReviewsLoaded?: (reviews: BusinessReview[]) => void;
+  onUpgradePlan?: () => void;
 }
 
 const SUB_TABS: Array<{
@@ -83,6 +84,7 @@ export const ReviewsView: React.FC<ReviewsViewProps> = ({
   onUpdateProfile,
   onOpenPublicPreview,
   onReviewsLoaded,
+  onUpgradePlan,
 }) => {
   const trade = getTradeById(profile.metierId, customTrades);
   const fallbackSlug = profile.slug || slugifyBusinessName(profile.nomEntreprise);
@@ -214,6 +216,7 @@ export const ReviewsView: React.FC<ReviewsViewProps> = ({
           onSaveDefaultTeamPhoto={(photoDataUrl) =>
             onUpdateProfile({ teamPhotoData: photoDataUrl || undefined })
           }
+          onUpgradePlan={onUpgradePlan}
         />
       )}
 
@@ -238,6 +241,7 @@ export const ReviewsView: React.FC<ReviewsViewProps> = ({
             setCustomers(nextCustomers);
             if (nextRequests) setRequests(nextRequests);
           }}
+          onUpgradePlan={onUpgradePlan}
         />
       )}
 

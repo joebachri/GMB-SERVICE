@@ -18,7 +18,7 @@ import {
   Truck,
 } from 'lucide-react';
 import { getTradeById, getTradeTemplates, getZoneLabel } from '../data/trades';
-import { fetchVisibilityScans, runVisibilityScanApi } from '../lib/api';
+import { fetchVisibilityScans, QuotaExceededError, runVisibilityScanApi } from '../lib/api';
 import { analyzeBusinessHealth } from '../lib/antiSuspension';
 import {
   AppTab,
@@ -75,6 +75,7 @@ export const VisibilityView: React.FC<VisibilityViewProps> = ({
   const [gridSize, setGridSize] = useState<GridSize>(5);
   const [isScanning, setIsScanning] = useState(false);
   const [scanError, setScanError] = useState<string | null>(null);
+  const [quotaReached, setQuotaReached] = useState(false);
 
   const [activeScanId, setActiveScanId] = useState<string | null>(null);
   const [selectedPoint, setSelectedPoint] = useState<VisibilityGridPoint | null>(null);
@@ -130,6 +131,7 @@ export const VisibilityView: React.FC<VisibilityViewProps> = ({
       return;
     }
     setScanError(null);
+    setQuotaReached(false);
     setIsScanning(true);
 
     try {
@@ -147,6 +149,9 @@ export const VisibilityView: React.FC<VisibilityViewProps> = ({
       setActiveScanId(result.scan.id);
       onScansUpdated(result.scans, result.business);
     } catch (err) {
+      if (err instanceof QuotaExceededError) {
+        setQuotaReached(true);
+      }
       setScanError(
         err instanceof Error ? err.message : 'Impossible de lancer l’analyse pour le moment.'
       );
@@ -367,8 +372,17 @@ export const VisibilityView: React.FC<VisibilityViewProps> = ({
               </div>
 
               {scanError && (
-                <div className="rounded-xl border border-orange-200 bg-orange-50 px-4 py-3 text-sm font-semibold text-[#EA580C]">
-                  {scanError}
+                <div className="flex flex-col justify-between gap-3 rounded-xl border border-orange-200 bg-orange-50 px-4 py-3 text-sm font-semibold text-[#EA580C] sm:flex-row sm:items-center">
+                  <span>{scanError}</span>
+                  {quotaReached && onNavigateTab && (
+                    <button
+                      type="button"
+                      onClick={() => onNavigateTab('compte')}
+                      className="inline-flex min-h-[38px] shrink-0 items-center justify-center rounded-lg bg-[#1D4ED8] px-3.5 text-xs font-bold text-white hover:bg-blue-800"
+                    >
+                      Passer au forfait supérieur
+                    </button>
+                  )}
                 </div>
               )}
 

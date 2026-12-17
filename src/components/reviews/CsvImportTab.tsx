@@ -12,6 +12,7 @@ import {
 import {
   importCsvCustomersApi,
   processDailyCsvBatchApi,
+  QuotaExceededError,
   updateReviewCustomerStatusApi,
 } from '../../lib/api';
 import { buildPublicReviewUrl, formatWhatsAppDigits } from '../../lib/urlSafety';
@@ -28,6 +29,7 @@ interface CsvImportTabProps {
   cooldownDays: number;
   customers: ReviewCustomer[];
   onDataUpdated: (customers: ReviewCustomer[], requests?: ReviewRequestRecord[]) => void;
+  onUpgradePlan?: () => void;
 }
 
 const PACE_OPTIONS: Array<{ value: 5 | 10 | 20; label: string; hint: string }> = [
@@ -111,6 +113,7 @@ export const CsvImportTab: React.FC<CsvImportTabProps> = ({
   cooldownDays,
   customers,
   onDataUpdated,
+  onUpgradePlan,
 }) => {
   const [rawList, setRawList] = useState(
     'Karim B., 06 12 48 90 11, karim@exemple.fr\nClaire V., 06 77 31 04 52\nLucas P., 07 65 44 21 09'
@@ -120,6 +123,7 @@ export const CsvImportTab: React.FC<CsvImportTabProps> = ({
   const [isProcessing, setIsProcessing] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [quotaReached, setQuotaReached] = useState(false);
   const [lastBatchContacts, setLastBatchContacts] = useState<ReviewCustomer[]>([]);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -175,6 +179,7 @@ export const CsvImportTab: React.FC<CsvImportTabProps> = ({
 
   const handleProcessDailyBatch = async () => {
     setErrorMsg(null);
+    setQuotaReached(false);
     setFeedback(null);
     setIsProcessing(true);
     try {
@@ -191,6 +196,9 @@ export const CsvImportTab: React.FC<CsvImportTabProps> = ({
         );
       }
     } catch (err) {
+      if (err instanceof QuotaExceededError) {
+        setQuotaReached(true);
+      }
       setErrorMsg(err instanceof Error ? err.message : 'Erreur lors du traitement.');
     } finally {
       setIsProcessing(false);
@@ -330,9 +338,20 @@ export const CsvImportTab: React.FC<CsvImportTabProps> = ({
             )}
 
             {errorMsg && (
-              <div className="flex items-center gap-2 rounded-xl border border-orange-200 bg-orange-50 px-4 py-3 text-sm font-medium text-[#EA580C]">
-                <ShieldAlert className="h-4 w-4 shrink-0" />
-                <span>{errorMsg}</span>
+              <div className="flex flex-col gap-2 rounded-xl border border-orange-200 bg-orange-50 px-4 py-3 text-sm font-medium text-[#EA580C]">
+                <div className="flex items-center gap-2">
+                  <ShieldAlert className="h-4 w-4 shrink-0" />
+                  <span>{errorMsg}</span>
+                </div>
+                {quotaReached && onUpgradePlan && (
+                  <button
+                    type="button"
+                    onClick={onUpgradePlan}
+                    className="inline-flex min-h-[38px] w-fit items-center justify-center rounded-lg bg-[#1D4ED8] px-3.5 text-xs font-bold text-white hover:bg-blue-800"
+                  >
+                    Passer au forfait supérieur
+                  </button>
+                )}
               </div>
             )}
           </div>

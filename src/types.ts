@@ -379,3 +379,50 @@ export interface AuthUser {
   email: string;
   fullName: string;
 }
+
+export type SubscriptionPlan = 'trial' | 'essentiel' | 'autopilote';
+export type BillingCycle = 'monthly' | 'yearly';
+export type SubscriptionStatus = 'trialing' | 'active' | 'past_due' | 'canceled';
+export type BillingCurrency = 'EUR' | 'MAD' | 'USD';
+
+export interface SubscriptionRecord {
+  id: string;
+  businessId: string;
+  plan: SubscriptionPlan;
+  billingCycle: BillingCycle;
+  status: SubscriptionStatus;
+  trialEndsAt: string;
+  currentPeriodEnd: string;
+  stripeCustomerId?: string;
+  stripeSubscriptionId?: string;
+  whatsappQuota: number;
+  geogridQuota: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface UsageCounterRecord {
+  id: string;
+  businessId: string;
+  periodMonth: string; // YYYY-MM
+  reviewRequestsUsed: number;
+  geogridScansUsed: number;
+  aiChecksUsed: number;
+}
+
+export interface BillingInvoiceItem {
+  id: string;
+  date: string;
+  label: string;
+  amountLabel: string;
+  statusLabel: string;
+}
+
+export interface BillingStatusSummary {
+  subscription: SubscriptionRecord;
+  usage: UsageCounterRecord;
+  trialDaysRemaining: number;
+  stripeConfigured: boolean;
+  planLabel: string;
+}
+

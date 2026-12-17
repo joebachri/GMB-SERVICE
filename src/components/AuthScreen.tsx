@@ -1,23 +1,34 @@
-import React, { useState } from 'react';
-import { ArrowRight, CheckCircle2, Lock, Mail, Play, User } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { ArrowLeft, ArrowRight, CheckCircle2, Lock, Mail, Play, User } from 'lucide-react';
 import { loginAccount, registerAccount } from '../lib/api';
 import { AuthUser } from '../types';
 
 interface AuthScreenProps {
+  initialMode?: 'login' | 'register';
+  preselectedPlan?: 'essentiel' | 'autopilote' | null;
   onAuthenticated: (user: AuthUser) => void;
   onEnterDemo: () => void;
+  onBackToPublicSite?: () => void;
 }
 
 export const AuthScreen: React.FC<AuthScreenProps> = ({
+  initialMode = 'register',
+  preselectedPlan = null,
   onAuthenticated,
   onEnterDemo,
+  onBackToPublicSite,
 }) => {
-  const [mode, setMode] = useState<'login' | 'register'>('register');
+  const [mode, setMode] = useState<'login' | 'register'>(initialMode);
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+
+  useEffect(() => {
+    setMode(initialMode);
+    setError(null);
+  }, [initialMode]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -40,6 +51,19 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   return (
     <div className="flex min-h-screen flex-col justify-center bg-[#F8FAFC] px-4 py-10 sm:px-6">
       <div className="mx-auto w-full max-w-md space-y-6">
+        {onBackToPublicSite && (
+          <div>
+            <button
+              type="button"
+              onClick={onBackToPublicSite}
+              className="inline-flex items-center gap-1.5 text-sm font-semibold text-[#1D4ED8] hover:underline"
+            >
+              <ArrowLeft className="h-4 w-4" />
+              <span>Retour au site public</span>
+            </button>
+          </div>
+        )}
+
         {/* En-tête de marque */}
         <div className="text-center">
           <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-[#1D4ED8] font-display text-2xl font-extrabold text-white shadow-sm">
@@ -52,6 +76,12 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
             Plus d’avis Google et plus d’appels locaux en 90 secondes, sans jargon technique.
           </p>
         </div>
+
+        {preselectedPlan && mode === 'register' && (
+          <div className="rounded-xl border border-blue-200 bg-blue-50 px-4 py-3 text-center text-xs font-semibold text-[#1D4ED8]">
+            Formule choisie : {preselectedPlan === 'autopilote' ? 'Autopilote' : 'Essentiel'} · 14 jours d’essai gratuit inclus
+          </div>
+        )}
 
         {/* Carte de connexion / inscription */}
         <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
